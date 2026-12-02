@@ -1,0 +1,182 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const statusEl = $("status");
+const kmPerMile = 1.609344;
+
+function setStatus(msg, ok) {
+  statusEl.textContent = msg || "";
+  statusEl.className = "status" + (ok === false ? " err" : ok === true ? " ok" : "");
+}
+
+function currentModeFromFlags(clockOnly, radarOnly, displayMode) {
+  if (["auto", "clock", "radar", "metar", "radarMetar"].includes(displayMode)) {
+    return displayMode;
+  }
+  if (radarOnly) return "radar";
+  if (clockOnly) return "clock";
+  return "auto";
+}
+
+function applyMode(mode) {
+  for (const option of document.querySelectorAll('input[name="displayMode"]')) {
+    option.checked = option.value === mode;
+  }
+  const clockWindow = $("clockWindowSec");
+  const clockWindowLabel = document.querySelector('label[for="clockWindowSec"]');
+  clockWindow.disabled = mode !== "auto";
+  if (clockWindowLabel) {
+    clockWindowLabel.classList.toggle("disabled", mode !== "auto");
+  }
+}
+
+function applyNightMode(enabled) {
+  const controls = $("nightModeControls");
+  const startInput = $("nightModeStart");
+  const endInput = $("nightModeEnd");
+  if (controls) {
+    controls.style.display = enabled ? "block" : "none";
+    startInput.disabled = !enabled;
+    endInput.disabled = !enabled;
+  }
+}
+
+function applyAlarm(enabled) {
+  const controls = $("alarmControls");
+  const timeInput = $("alarmTime");
+  if (controls) {
+    controls.style.display = enabled ? "block" : "none";
+    timeInput.disabled = !enabled;
+  }
+}
+
+function applyClockStyle(isDigital) {
+  const clock24Hour = $("clock24Hour");
+  const clock24HourLabel = $("clock24HourLabel");
+  const tempUnit = $("tempUnit");
+  const tempUnitLabel = document.querySelector('label[for="tempUnit"]');
+  clock24Hour.disabled = !isDigital;
+  if (clock24HourLabel) {
+    clock24HourLabel.classList.toggle("disabled", !isDigital);
+  }
+  if (tempUnit) {
+    tempUnit.disabled = !isDigital;
+  }
+  if (tempUnitLabel) {
+    tempUnitLabel.classList.toggle("disabled", !isDigital);
+  }
+}
+
+function updateRangeOptionLabels(preferMiles) {
+  const rangeSelect = $("rangeIndex");
+  if (!rangeSelect) return;
+
+  for (const option of rangeSelect.options) {
+    const km = Number(option.dataset.km);
+    if (!Number.isFinite(km)) continue;
+    const miles = km / kmPerMile;
+    const kmLabel = Math.abs(km - Math.round(km)) < 0.01 ? `${Math.round(km)}` : km.toFixed(1);
+    const milesLabel = miles >= 10 ? miles.toFixed(1) : miles.toFixed(2);
+    option.textContent = preferMiles
+      ? `${milesLabel} mi`
+      : `${kmLabel} km`;
+  }
+}
+
+async function load() {
+  try {
+    const r = await fetch("/api/radar");
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const d = await r.json();
+    $("rlat").value = Number(d.lat).toFixed(6);
+    $("rlon").value = Number(d.lon).toFixed(6);
+    $("locationName").value = d.locationName || "";
+    $("elevFt").value = Number(d.elevFt);
+    $("rangeIndex").value = String(Number.isFinite(Number(d.rangeIndex)) ? Number(d.rangeIndex) : 1);
+    $("useMiles").checked = !!d.useMiles;
+    updateRangeOptionLabels($("useMiles").checked);
+    $("showRunways").checked = !!d.showRunways;
+    $("showGround").checked = !!d.showGround;
+    $("clockWindowSec").value = Number(d.clockWindowSec || 0);
+    $("clockSweep").checked = (d.clockSweep !== false);
+    $("clockStyleDigital").checked = !!d.clockDigital;
+    $("clockStyleAnalog").checked = !d.clockDigital;
+    $("clock24Hour").checked = (d.clock24Hour !== false);
+    $("tempUnit").value = d.tempUnit || "F";
+    applyClockStyle(!!d.clockDigital);
+    $("radarSweep").checked = (d.radarSweep !== false);
+    $("buzzerEnabled").checked = (d.buzzerEnabled !== false);
+    $("nightModeEnabled").checked = !!d.nightModeEnabled;
+    $("nightModeStart").value = d.nightModeStart || "22:00";
+    $("nightModeEnd").value = d.nightModeEnd || "06:00";
+    applyNightMode(!!d.nightModeEnabled);
+    $("alarmEnabled").checked = !!d.alarmEnabled;
+    $("alarmTime").value = d.alarmTime || "07:00";
+    applyAlarm(!!d.alarmEnabled);
+    applyMode(currentModeFromFlags(!!d.clockOnly, !!d.radarOnly, d.displayMode));
+    $("flightHistoryEnabled").checked = (d.flightHistoryEnabled !== false);
+    $("startupModeEnabled").checked = (d.startupModeEnabled !== false);
+  } catch (e) {
+    setStatus("Failed to load settings: " + e.message, false);
+  }
+}
+
+async function save(ev) {
+  ev.preventDefault();
+  const selectedMode = document.querySelector('input[name="displayMode"]:checked');
+  const mode = selectedMode ? selectedMode.value : "auto";
+  const digitalClockSelected = $("clockStyleDigital").checked;
+  const body = {
+    lat: parseFloat($("rlat").value),
+    lon: parseFloat($("rlon").value),
+    locationName: $("locationName").value,
+    elevFt: parseInt($("elevFt").value, 10),
+    rangeIndex: parseInt($("rangeIndex").value, 10),
+    useMiles: $("useMiles").checked,
+    showRunways: $("showRunways").checked,
+    showGround: $("showGround").checked,
+    clockWindowSec: parseInt($("clockWindowSec").value, 10),
+    clockSweep: $("clockSweep").checked,
+    clockDigital: digitalClockSelected,
+    clock24Hour: digitalClockSelected ? $("clock24Hour").checked : false,
+    tempUnit: $("tempUnit").value || "F",
+    radarSweep: $("radarSweep").checked,
+    buzzerEnabled: $("buzzerEnabled").checked,
+    nightModeEnabled: $("nightModeEnabled").checked,
+    nightModeStart: $("nightModeStart").value,
+    nightModeEnd: $("nightModeEnd").value,
+    alarmEnabled: $("alarmEnabled").checked,
+    alarmTime: $("alarmTime").value,
+    clockOnly: mode === "clock",
+    radarOnly: mode === "radar",
+    displayMode: mode,
+    flightHistoryEnabled: $("flightHistoryEnabled").checked,
+    startupModeEnabled: $("startupModeEnabled").checked
+  };
+  setStatus("Saving...");
+  try {
+    const r = await fetch("/api/radar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    setStatus("Saved.", true);
+    load();
+  } catch (e) {
+    setStatus("Save failed: " + e.message, false);
+  }
+}
+
+$("modeAuto").addEventListener("change", () => applyMode("auto"));
+$("modeClock").addEventListener("change", () => applyMode("clock"));
+$("modeRadar").addEventListener("change", () => applyMode("radar"));
+$("modeMetar").addEventListener("change", () => applyMode("metar"));
+$("modeRadarMetar").addEventListener("change", () => applyMode("radarMetar"));
+$("clockStyleAnalog").addEventListener("change", () => applyClockStyle(false));
+$("clockStyleDigital").addEventListener("change", () => applyClockStyle(true));
+$("useMiles").addEventListener("change", () => updateRangeOptionLabels($("useMiles").checked));
+$("nightModeEnabled").addEventListener("change", (e) => applyNightMode(e.target.checked));
+$("alarmEnabled").addEventListener("change", (e) => applyAlarm(e.target.checked));
+$("radar-form").addEventListener("submit", save);
+load();

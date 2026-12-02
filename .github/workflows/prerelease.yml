@@ -1,0 +1,78 @@
+# Publish a rolling prerelease binary from main on every push.
+name: Prerelease
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: prerelease-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prerelease:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Initialize SHA-256 checkout repository
+        run: |
+          git init --object-format=sha256 "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          git -C "$GITHUB_WORKSPACE" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit --allow-empty -m "Initialize SHA-256 checkout"
+
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.platformio/.cache
+            .pio/libdeps
+          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Generate airport data
+        run: python3 scripts/build_large_airports.py
+
+      - name: Build and merge
+        run: |
+          pio run -e s3touch
+          pio run -t merge -e s3touch
+
+      - name: Package prerelease files
+        run: |
+          mkdir -p dist
+          cp .pio/build/s3touch/firmware-merged.bin dist/plane-radar-main-latest.bin
+          sha256sum dist/plane-radar-main-latest.bin > dist/plane-radar-main-latest.bin.sha256
+
+      - name: Publish rolling prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nightly-main
+          target_commitish: main
+          name: Prerelease (main)
+          prerelease: true
+          body: |
+            Auto-updated prerelease from `main`.
+
+            Commit: `${{ github.sha }}`
+          files: dist/*
+          overwrite_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

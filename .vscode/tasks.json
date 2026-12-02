@@ -1,0 +1,83 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Validate merge target after fix",
+			"type": "shell",
+			"command": "C:\\Users\\Tbird\\.platformio\\penv\\Scripts\\platformio.exe",
+			"args": [
+				"run",
+				"--target",
+				"merge",
+				"--environment",
+				"s3touch"
+			],
+			"group": "build"
+		},
+		{
+			"label": "Upload s3touch 500ms range-label hold",
+			"type": "shell",
+			"command": "C:\\Users\\Tbird\\.platformio\\penv\\Scripts\\platformio.exe",
+			"args": [
+				"run",
+				"--target",
+				"upload",
+				"--environment",
+				"s3touch"
+			],
+			"group": "build"
+		},
+		{
+			"label": "Upload s3touch center-dot range hold zone",
+			"type": "shell",
+			"command": "C:\\Users\\Tbird\\.platformio\\penv\\Scripts\\platformio.exe",
+			"args": [
+				"run",
+				"--target",
+				"upload",
+				"--environment",
+				"s3touch"
+			],
+			"group": "build"
+		},
+		{
+			"label": "Upload s3touch range label white flash feedback",
+			"type": "shell",
+			"command": "C:\\Users\\Tbird\\.platformio\\penv\\Scripts\\platformio.exe",
+			"args": [
+				"run",
+				"--target",
+				"upload",
+				"--environment",
+				"s3touch"
+			],
+			"group": "build"
+		},
+		{
+			"label": "Upload LittleFS s3touch",
+			"type": "shell",
+			"command": "C:\\Users\\Tbird\\.platformio\\penv\\Scripts\\platformio.exe",
+			"args": [
+				"run",
+				"--target",
+				"uploadfs",
+				"--environment",
+				"s3touch"
+			],
+			"group": "build"
+		},
+		{
+			"label": "Upload s3touch LittleFS",
+			"type": "shell",
+			"command": "C:\\Users\\Tbird\\.platformio\\penv\\Scripts\\platformio.exe",
+			"args": [
+				"run",
+				"--target",
+				"uploadfs",
+				"--environment",
+				"s3touch"
+			],
+			"group": "build"
+		}
+	]
+}

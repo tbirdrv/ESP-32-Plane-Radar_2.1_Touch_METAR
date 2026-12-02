@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flight History</title>
+  <link rel="stylesheet" href="/radar.css">
+</head>
+<body>
+  <main class="card wide">
+    <h1>Flight History</h1>
+    <p class="muted">Rolling 30-day flight session summaries with first/last seen time, max speed, max altitude, squawk, and sightings. Click a callsign to view matching flights.</p>
+
+    <fieldset>
+      <legend>Flight History</legend>
+      <label class="chk"><input type="checkbox" id="flightHistoryEnabled"> Save flight history</label>
+      <p class="muted">When enabled, the device records flight sessions with a callsign and at least 1 minute of activity so you can review them later.</p>
+      <p id="flightHistoryState" class="muted"></p>
+    </fieldset>
+
+    <section class="history-toolbar">
+      <input id="search" type="search" placeholder="Search callsign, hex, or squawk">
+      <input id="callsign" type="search" placeholder="Callsign filter">
+      <input id="hex" type="search" placeholder="Hex filter">
+      <input id="squawk" type="search" placeholder="Squawk filter">
+      <label>
+        Sort
+        <select id="sort">
+          <option value="lastSeen">Last seen</option>
+          <option value="firstSeen">First seen</option>
+          <option value="callsign">Callsign</option>
+          <option value="hex">Hex</option>
+          <option value="squawk">Squawk</option>
+          <option value="dep">Departure</option>
+          <option value="dest">Destination</option>
+          <option value="maxSpeed">Max speed</option>
+          <option value="maxAlt">Max altitude</option>
+          <option value="sightings">Sightings</option>
+          <option value="totalTurn">Total turn</option>
+          <option value="minRange">Min range</option>
+          <option value="trackSamples">Track samples</option>
+        </select>
+      </label>
+      <label>
+        Direction
+        <select id="dir">
+          <option value="desc">Descending</option>
+          <option value="asc">Ascending</option>
+        </select>
+      </label>
+      <label>
+        Page size
+        <select id="limit">
+          <option value="25">25</option>
+          <option value="50" selected>50</option>
+          <option value="100">100</option>
+        </select>
+      </label>
+      <button id="refresh" type="button">Refresh</button>
+      <button id="clear" type="button" class="danger">Clear history</button>
+    </section>
+
+    <p id="meta" class="muted"></p>
+    <p id="callsignMeta" class="muted"></p>
+
+    <div class="table-wrap">
+      <table class="history-table">
+        <thead>
+          <tr>
+            <th>First seen</th>
+            <th>Last seen</th>
+            <th>Hex</th>
+            <th>Callsign</th>
+            <th>Squawk</th>
+            <th>DEP</th>
+            <th>DEST</th>
+            <th>Location</th>
+            <th>Max speed</th>
+            <th>Max alt</th>
+            <th>Sightings</th>
+            <th>Duration</th>
+            <th>Hdg in</th>
+            <th>Hdg out</th>
+            <th>Net turn</th>
+            <th>Total turn</th>
+            <th>Closest</th>
+            <th>Path</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+
+    <div class="pager">
+      <button id="prev" type="button">Prev</button>
+      <span id="pageInfo" class="muted"></span>
+      <button id="next" type="button">Next</button>
+    </div>
+
+    <p id="status" class="status" role="status"></p>
+
+    <nav class="links">
+      <a href="/">&larr; Back to menu</a>
+    </nav>
+  </main>
+  <script src="/history.js"></script>
+</body>
+</html>

@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Configure Radar</title>
+  <link rel="stylesheet" href="/radar.css">
+</head>
+<body>
+  <main class="card">
+    <h1>Configure Radar</h1>
+    <form id="radar-form">
+      <fieldset>
+        <legend>Location</legend>
+        <p class="muted"><strong>Easier way:</strong> on the <a href="/locs">Locations page</a> you can just type an airport identifier (for example KLAX or 1G0) and the device fills in the latitude, longitude, and elevation for you, then loads the runways automatically. Use the fields below only if you want to set exact coordinates by hand.</p>
+        <label for="rlat">Latitude (deg)</label>
+        <input id="rlat" type="number" step="0.000001">
+
+        <label for="rlon">Longitude (deg)</label>
+        <input id="rlon" type="number" step="0.000001">
+
+        <label for="locationName">Location name</label>
+        <input id="locationName" type="text" maxlength="12" placeholder="Home">
+
+        <label for="elevFt">Field elevation (ft)</label>
+        <input id="elevFt" type="number" min="-1500" max="30000" step="1">
+      </fieldset>
+
+      <fieldset>
+        <legend>Display</legend>
+        <label for="rangeIndex">Initial range</label>
+        <select id="rangeIndex">
+          <option value="0" data-km="1.609344">1 mi</option>
+          <option value="1" data-km="8.04672">5 mi</option>
+          <option value="2" data-km="16.09344">10 mi</option>
+          <option value="3" data-km="24.14016">15 mi</option>
+          <option value="4" data-km="32.18688">20 mi</option>
+          <option value="5" data-km="40.2336">25 mi</option>
+        </select>
+
+        <label class="chk"><input type="checkbox" id="useMiles"> Display distances in miles</label>
+        <label class="chk"><input type="checkbox" id="showRunways"> Show airport runways</label>
+        <label class="chk"><input type="checkbox" id="showGround"> Show aircraft on the ground</label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Display Mode & Animation</legend>
+        <label for="modeAuto">Display mode</label>
+        <label class="chk"><input type="radio" name="displayMode" id="modeAuto" value="auto"> Auto (clock when idle, radar when aircraft present)</label>
+        <div class="sub-setting">
+          <label for="clockWindowSec">Show clock at each minute for (sec, 0-59)</label>
+          <input id="clockWindowSec" type="number" min="0" max="59" step="1" class="input-tiny">
+          <p class="muted">Forces clock display during the first N seconds of each minute.</p>
+        </div>
+        
+        <div class="inline-row">
+          <label class="chk"><input type="radio" name="displayMode" id="modeClock" value="clock"> Clock only</label>
+          <label class="chk"><input type="checkbox" id="clockSweep"> Sweep second hand</label>
+        </div>
+
+        <label for="clockStyleAnalog">Clock style</label>
+        <div class="inline-row">
+          <label class="chk"><input type="radio" name="clockStyle" id="clockStyleAnalog" value="analog"> Analog</label>
+          <label class="chk"><input type="radio" name="clockStyle" id="clockStyleDigital" value="digital"> Digital (HH:MM:SS)</label>
+          <label class="chk" id="clock24HourLabel"><input type="checkbox" id="clock24Hour"> Use 24-hour format</label>
+        </div>
+
+        <label for="tempUnit">Clock temperature units</label>
+        <select id="tempUnit">
+          <option value="F">Fahrenheit</option>
+          <option value="C">Celsius</option>
+        </select>
+        <p class="muted">Digital clock shows the current location temperature above the time.</p>
+        
+        <div class="inline-row">
+          <label class="chk"><input type="radio" name="displayMode" id="modeRadar" value="radar"> Radar only</label>
+          <label class="chk"><input type="checkbox" id="radarSweep"> Sweep radar arm</label>
+        </div>
+        <label class="chk"><input type="radio" name="displayMode" id="modeMetar" value="metar"> METAR only</label>
+        <label class="chk"><input type="radio" name="displayMode" id="modeRadarMetar" value="radarMetar"> Alternate radar and METARs</label>
+        <p class="muted">Configure nearby airports and rotation timing on the <a href="/metar">METAR Display page</a>.</p>
+        <label class="chk"><input type="checkbox" id="startupModeEnabled"> Start in selected display mode at boot</label>
+        <p class="muted">When unchecked, the device starts in Auto after power-up. This takes effect on the next reboot.</p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Night Mode</legend>
+        <label class="chk"><input type="checkbox" id="nightModeEnabled"> Enable night mode</label>
+        <div id="nightModeControls" style="display: none; margin-left: 20px;">
+          <label for="nightModeStart">Start time (HH:MM)</label>
+          <input id="nightModeStart" type="time">
+
+          <label for="nightModeEnd">End time (HH:MM)</label>
+          <input id="nightModeEnd" type="time">
+          
+          <p class="muted">During night hours, display shows only time markers and second hand. ADSB polling also stops.</p>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Alarm</legend>
+        <label class="chk"><input type="checkbox" id="alarmEnabled"> Enable alarm</label>
+        <div id="alarmControls" style="display: none; margin-left: 20px;">
+          <label for="alarmTime">Alarm time (HH:MM)</label>
+          <input id="alarmTime" type="time">
+          
+          <p class="muted">Buzzer will sound at the specified time. Touch upper half to mute, lower half to stop.</p>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Alerts</legend>
+        <label class="chk"><input type="checkbox" id="buzzerEnabled"> Emergency alert buzzer</label>
+        <p class="muted">Beeps when aircraft squawk 7500/7600/7700 (emergency codes) appear on radar. Muted during night mode.</p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Flight History</legend>
+        <label class="chk"><input type="checkbox" id="flightHistoryEnabled"> Save flight history</label>
+        <p class="muted">Records flights with a callsign and at least 1 minute of activity so you can review headings, speed, closest approach, and overall path later.</p>
+      </fieldset>
+
+      <button type="submit">Save</button>
+      <p id="status" class="status" role="status"></p>
+    </form>
+    <nav class="links">
+      <a href="/">&larr; Back to menu</a>
+    </nav>
+  </main>
+  <script src="/radar.js"></script>
+</body>
+</html>

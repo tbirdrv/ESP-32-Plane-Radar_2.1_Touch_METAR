@@ -1,0 +1,12 @@
+# 16 MB flash — dual OTA app slots + right-sized LittleFS for web assets/history.
+# LittleFS content is ~90 KB of web assets plus small history/route-cache files
+# (30-day retention); 2 MB leaves generous headroom without forcing a slow,
+# blocking full-partition erase on every filesystem OTA write.
+# Name,   Type, SubType, Offset,  Size, Flags
+nvs,      data, nvs,     0x9000,  0x5000,
+otadata,  data, ota,     0xe000,  0x2000,
+app0,     app,  ota_0,   0x10000, 0x300000,
+app1,     app,  ota_1,   0x310000,0x300000,
+data,     data, spiffs,  0x610000,0x400000,
+spiffs,   data, spiffs,  0xA10000,0x200000,
+coredump, data, coredump,0xC10000,0x10000,

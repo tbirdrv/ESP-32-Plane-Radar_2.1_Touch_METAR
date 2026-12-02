@@ -1,0 +1,66 @@
+# Build firmware on push/PR; upload binaries as a short-lived artifact.
+name: Build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Initialize SHA-256 checkout repository
+        run: |
+          git init --object-format=sha256 "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          git -C "$GITHUB_WORKSPACE" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit --allow-empty -m "Initialize SHA-256 checkout"
+
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.platformio/.cache
+            .pio/libdeps
+          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Check airport data
+        run: python3 scripts/build_large_airports.py --check
+
+      - name: Build
+        run: pio run -e s3touch
+
+      - name: Merge web-flash image
+        run: pio run -t merge -e s3touch
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v5
+        with:
+          name: plane-radar-s3touch
+          if-no-files-found: error
+          path: |
+            .pio/build/s3touch/firmware-merged.bin
+            .pio/build/s3touch/firmware.bin
+            .pio/build/s3touch/bootloader.bin
+            .pio/build/s3touch/partitions.bin

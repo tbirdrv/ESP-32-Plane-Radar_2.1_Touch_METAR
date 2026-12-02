@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>METAR Display Configuration</title>
+  <link rel="stylesheet" href="/radar.css">
+</head>
+<body>
+  <main class="card wide">
+    <h1>METAR Display</h1>
+    <p>Choose up to 20 METAR stations from the 30 nearest to a reference airport, or add any METAR-capable airport by its four-character ICAO identifier.</p>
+    <form id="metar-form">
+      <fieldset>
+        <legend>Airport list</legend>
+        <label for="base">Reference airport (ICAO)</label>
+        <div class="inline-row">
+          <input id="base" type="text" minlength="4" maxlength="4" pattern="[A-Za-z0-9]{4}"
+                 autocapitalize="characters" autocomplete="off" required>
+          <button id="find" type="button">Find nearby airports</button>
+        </div>
+        <label for="custom-airport">Add another METAR airport by ICAO</label>
+        <div class="inline-row">
+          <input id="custom-airport" type="text" minlength="4" maxlength="4"
+                 pattern="[A-Za-z0-9]{4}" autocapitalize="characters"
+                 autocomplete="off" placeholder="KJFK">
+          <button id="add-airport" type="button">Add airport</button>
+        </div>
+        <p id="selection-count" class="muted">No airports selected.</p>
+        <div class="loc-actions">
+          <button id="clear-airports" type="button" class="danger" disabled>Clear all selected airports</button>
+        </div>
+        <div id="airports" class="metar-airport-list" aria-live="polite"></div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Display mode</legend>
+        <label class="chk"><input type="radio" name="metar-mode" value="metar" id="mode-metar"> METAR only</label>
+        <label class="chk"><input type="radio" name="metar-mode" value="radarMetar" id="mode-mixed"> Alternate radar and METARs</label>
+        <div class="sub-setting">
+          <label for="metar-dwell">Seconds per METAR (3–30)</label>
+          <input id="metar-dwell" type="number" min="3" max="30" step="1" class="input-tiny" required>
+          <label for="radar-dwell">Radar display time (5–300 seconds)</label>
+          <input id="radar-dwell" type="number" min="5" max="300" step="1" class="input-tiny" required>
+        </div>
+        <p class="muted">METAR reports refresh about every five minutes. In mixed mode, radar and METAR pages alternate. Tap RADAR during a METAR to show radar centered on that station for this duration.</p>
+      </fieldset>
+
+      <fieldset>
+        <legend>METAR reports received in the last 15 minutes</legend>
+        <p id="metar-history-status" class="muted">Loading received reports...</p>
+        <div id="metar-history" class="metar-history" aria-live="polite"></div>
+      </fieldset>
+
+      <button type="submit">Save METAR settings</button>
+      <button id="refresh" type="button">Refresh METARs now</button>
+      <p id="status" class="status" role="status"></p>
+    </form>
+    <nav class="links">
+      <a href="/">&larr; Back to menu</a>
+      <a href="/radar">Radar settings</a>
+    </nav>
+  </main>
+  <script src="/metar.js"></script>
+</body>
+</html>

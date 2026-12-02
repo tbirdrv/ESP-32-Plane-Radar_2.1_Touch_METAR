@@ -1,0 +1,78 @@
+# Tag a release (v1.0.0) to attach firmware to GitHub Releases.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Initialize SHA-256 checkout repository
+        run: |
+          git init --object-format=sha256 "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          git -C "$GITHUB_WORKSPACE" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit --allow-empty -m "Initialize SHA-256 checkout"
+
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.platformio/.cache
+            .pio/libdeps
+          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Check airport data
+        run: python3 scripts/build_large_airports.py --check
+
+      - name: Build and merge
+        run: |
+          pio run -e s3touch
+          pio run -t buildfs -e s3touch
+          pio run -t merge -e s3touch
+
+      - name: Package release files
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VERSION="manual-${GITHUB_SHA::7}"
+          fi
+          mkdir -p dist
+          cp .pio/build/s3touch/firmware-merged.bin "dist/plane-radar-${VERSION}.bin"
+          cp .pio/build/s3touch/firmware.bin "dist/plane-radar-${VERSION}-app.bin"
+          cp .pio/build/s3touch/littlefs.bin "dist/plane-radar-${VERSION}-littlefs.bin"
+          sha256sum "dist/plane-radar-${VERSION}.bin" > "dist/plane-radar-${VERSION}.bin.sha256"
+          sha256sum "dist/plane-radar-${VERSION}-app.bin" > "dist/plane-radar-${VERSION}-app.bin.sha256"
+          sha256sum "dist/plane-radar-${VERSION}-littlefs.bin" > "dist/plane-radar-${VERSION}-littlefs.bin.sha256"
+          echo "version=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          overwrite_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

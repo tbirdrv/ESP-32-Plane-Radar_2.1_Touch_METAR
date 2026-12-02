@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Device</title>
+  <link rel="stylesheet" href="/radar.css">
+</head>
+<body>
+  <main class="card">
+    <h1>Device</h1>
+
+    <fieldset>
+      <legend>Info</legend>
+      <dl id="info" class="info"></dl>
+    </fieldset>
+
+    <fieldset>
+      <legend>Geek Stats</legend>
+      <div id="cpu-panel" class="cpu-panel">
+        <div class="cpu-header">
+          <strong>CPU Load (Live)</strong>
+          <span id="cpu-total-now" class="cpu-now">--%</span>
+        </div>
+        <div class="cpu-cores">
+          <span id="cpu-core0-now">Core 0: --%</span>
+          <span id="cpu-core1-now">Core 1: --%</span>
+        </div>
+        <svg id="cpu-spark" viewBox="0 0 300 100" preserveAspectRatio="none" aria-label="Dual core CPU load graph">
+          <line x1="0" y1="50" x2="300" y2="50" class="cpu-midline"></line>
+          <polyline id="cpu-core0-line" class="cpu-line core0" points=""></polyline>
+          <polyline id="cpu-core1-line" class="cpu-line core1" points=""></polyline>
+          <polyline id="cpu-total-line" class="cpu-line total" points=""></polyline>
+        </svg>
+        <div class="cpu-legend">
+          <span class="dot total"></span>Total
+          <span class="dot core0"></span>Core 0
+          <span class="dot core1"></span>Core 1
+        </div>
+      </div>
+      <div id="detailed-stats" class="info"></div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Emergency Test</legend>
+      <p class="muted">Select an aircraft from the dropdown to simulate a 7700 emergency squawk — the aircraft will blink red with buzzer alert. Use the <a href="/radar"><b>Radar Settings</b></a> page to toggle the buzzer on or off.</p>
+      <div class="loc-actions">
+        <select id="test-aircraft" disabled>
+          <option value="">-- Loading aircraft --</option>
+        </select>
+        <button id="test-clear" disabled>Clear Test</button>
+      </div>
+      <p id="test-status" class="muted"></p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Route Lookup API Key</legend>
+      <p class="muted">Each device can keep its own AirLabs API key in local settings (NVS). This key is not embedded in firmware assets.</p>
+      <details class="help-details">
+        <summary class="help-summary"><span class="help-summary-text">Why do I need a key, and how do I get one?</span></summary>
+        <p class="muted"><strong>Why:</strong> AirLabs supplies the departure/destination airports shown for each flight. Without a key the radar still tracks aircraft, but route info stays blank unless it is already in the local cache or history.</p>
+        <p class="muted"><strong>How to get one (free):</strong> sign up at <a href="https://airlabs.co/" target="_blank" rel="noopener noreferrer">airlabs.co</a>, confirm your email, then copy the API key from your <a href="https://airlabs.co/profile" target="_blank" rel="noopener noreferrer">AirLabs profile page</a> and paste it below. The free tier is enough for normal use &mdash; this device caps itself at 1000 lookups per month.</p>
+      </details>
+      <label for="airlabs-key">AirLabs API Key</label>
+      <input id="airlabs-key" type="password" placeholder="Paste key to set or replace" autocomplete="off" spellcheck="false">
+      <div class="loc-actions">
+        <button id="airlabs-save">Save AirLabs Key</button>
+        <button id="airlabs-clear" class="danger">Clear AirLabs Key</button>
+      </div>
+      <p id="airlabs-status" class="muted"></p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Power</legend>
+      <div class="loc-actions">
+        <button id="restart">Restart device</button>
+        <button id="view-aircraft">View Aircraft JSON</button>
+        <button id="wifi-reset" class="danger">Reset WiFi credentials</button>
+        <button id="device-reset" class="danger">Reset device</button>
+      </div>
+      <p class="muted">Resetting WiFi keeps your locations, units, and range presets — it only clears the saved network and reboots into the <b>PlaneRadar-Setup</b> AP.</p>
+      <p class="muted">Resetting the device will clear all settings and return the device to its default state.</p>
+    </fieldset>
+
+    <details>
+      <summary><strong>Reboot Log</strong></summary>
+      <fieldset>
+        <div id="reboot-log" class="reboot-log"></div>
+      </fieldset>
+    </details>
+
+    <details>
+      <summary><strong>ADS-B Troubleshooting</strong></summary>
+      <fieldset>
+        <div id="adsb-troubleshooting" class="troubleshooting-panel">
+          <p class="muted">Loading ADS-B diagnostics…</p>
+        </div>
+      </fieldset>
+    </details>
+
+    <details>
+      <summary><strong>Firmware Update (Wi-Fi OTA)</strong></summary>
+      <fieldset>
+        <p class="muted">Install the latest stable release from GitHub, or upload firmware built for this board.</p>
+        <section id="ota-update-prompt" class="ota-update-prompt" role="status" hidden>
+          <strong>Update available: <span id="ota-prompt-version"></span></strong>
+          <p>This update includes firmware and the required LittleFS website files. Both are installed together, then the device restarts.</p>
+          <div class="loc-actions">
+            <button id="ota-prompt-install">Install Both</button>
+            <button id="ota-prompt-skip" class="secondary">Skip This Version</button>
+          </div>
+        </section>
+        <dl class="info ota-info">
+          <dt>Current</dt><dd id="ota-current-version">--</dd>
+          <dt>Latest</dt><dd id="ota-latest-version">--</dd>
+          <dt>Asset</dt><dd id="ota-latest-asset">--</dd>
+          <dt>Filesystem</dt><dd id="ota-latest-filesystem">--</dd>
+        </dl>
+        <label class="chk"><input id="ota-verify-latest" type="checkbox" checked> Verify SHA256 for latest install when available</label>
+        <div class="loc-actions">
+          <button id="ota-check-latest">Check GitHub</button>
+          <button id="ota-install-latest" disabled>Install Firmware + Filesystem</button>
+        </div>
+        <hr class="ota-divider">
+        <p class="muted">Manual OTA uploads remain separate: upload the app-only firmware <b>.bin</b> here and the matching <b>littlefs.bin</b> below. Do not upload a merged/factory image.</p>
+        <label for="ota-file">Firmware .bin</label>
+        <input id="ota-file" type="file" accept=".bin,application/octet-stream">
+        <label class="chk"><input id="ota-verify-upload" type="checkbox"> Compute and verify SHA256 before upload</label>
+        <div class="loc-actions">
+          <button id="ota-upload">Upload Firmware</button>
+        </div>
+        <progress id="ota-progress" value="0" max="100" class="ota-progress" hidden></progress>
+        <p id="ota-status" class="muted"></p>
+      </fieldset>
+    </details>
+
+    <details>
+      <summary><strong>Filesystem Update (Wi-Fi OTA)</strong></summary>
+      <fieldset>
+        <p class="muted">Uploads web assets (radar/history/device pages) to the device. Build <code>littlefs.bin</code> with the "Upload LittleFS" PlatformIO task (<code>pio run -t buildfs -e s3touch</code> produces <code>.pio/build/s3touch/littlefs.bin</code>), then upload it here — no USB cable needed.</p>
+        <label for="fs-file">Filesystem littlefs.bin</label>
+        <input id="fs-file" type="file" accept=".bin,application/octet-stream">
+        <div class="loc-actions">
+          <button id="fs-upload">Upload Filesystem</button>
+        </div>
+        <progress id="fs-progress" value="0" max="100" class="ota-progress" hidden></progress>
+        <p id="fs-status" class="muted"></p>
+      </fieldset>
+    </details>
+
+    <p id="status" class="status" role="status"></p>
+    <nav class="links">
+      <a href="/">&larr; Back to menu</a>
+    </nav>
+  </main>
+  <script src="/device.js"></script>
+</body>
+</html>
