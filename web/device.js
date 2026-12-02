@@ -785,7 +785,7 @@ $("ota-check-latest").addEventListener("click", async () => {
 $("ota-install-latest").addEventListener("click", async () => {
   const btn = $("ota-install-latest");
   if (!btn) return;
-  if (!confirm("Install the latest firmware and required LittleFS files over Wi-Fi? Keep the device powered and this page open until complete.")) {
+  if (!confirm("Install the latest firmware and required LittleFS files over Wi-Fi? The screen may flicker or go blank during the update. DO NOT REMOVE POWER. Keep the device powered and this page open until it restarts.")) {
     return;
   }
 
@@ -834,7 +834,7 @@ $("ota-upload").addEventListener("click", async () => {
     return;
   }
 
-  if (!confirm("Upload firmware over Wi-Fi now? Keep this page open until it completes.")) {
+  if (!confirm("Upload firmware over Wi-Fi now? The screen may flicker or go blank during the update. DO NOT REMOVE POWER. Keep the device powered and this page open until it restarts.")) {
     return;
   }
 
@@ -883,7 +883,7 @@ $("fs-upload").addEventListener("click", async () => {
     return;
   }
 
-  if (!confirm("Upload the filesystem image over Wi-Fi now? Keep this page open until it completes.")) {
+  if (!confirm("Upload the filesystem image over Wi-Fi now? The screen may flicker or go blank during the update. DO NOT REMOVE POWER. Keep the device powered and this page open until it restarts.")) {
     return;
   }
 

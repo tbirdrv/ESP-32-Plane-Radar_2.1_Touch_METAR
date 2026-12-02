@@ -294,6 +294,20 @@ button.danger { background: var(--danger); }
   margin-bottom: 8px;
 }
 
+.ota-power-warning {
+  margin: 10px 0;
+  padding: 12px;
+  border: 2px solid #ff8a65;
+  border-radius: 8px;
+  background: #321d17;
+  color: #fff1e8;
+  line-height: 1.45;
+}
+
+.ota-power-warning strong {
+  color: #ffb199;
+}
+
 .ota-update-prompt {
   margin: 12px 0;
   padding: 12px;

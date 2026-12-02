@@ -102,6 +102,7 @@
       <summary><strong>Firmware Update (Wi-Fi OTA)</strong></summary>
       <fieldset>
         <p class="muted">Install the latest stable release from GitHub, or upload firmware built for this board.</p>
+        <p class="ota-power-warning"><strong>WARNING:</strong> The screen may flicker or go blank during the update. <strong>DO NOT REMOVE POWER</strong> until the device restarts and the display returns.</p>
         <section id="ota-update-prompt" class="ota-update-prompt" role="status" hidden>
           <strong>Update available: <span id="ota-prompt-version"></span></strong>
           <p>This update includes firmware and the required LittleFS website files. Both are installed together, then the device restarts.</p>
@@ -138,6 +139,7 @@
       <summary><strong>Filesystem Update (Wi-Fi OTA)</strong></summary>
       <fieldset>
         <p class="muted">Uploads web assets (radar/history/device pages) to the device. Build <code>littlefs.bin</code> with the "Upload LittleFS" PlatformIO task (<code>pio run -t buildfs -e s3touch</code> produces <code>.pio/build/s3touch/littlefs.bin</code>), then upload it here — no USB cable needed.</p>
+        <p class="ota-power-warning"><strong>WARNING:</strong> The screen may flicker or go blank during the update. <strong>DO NOT REMOVE POWER</strong> until the device restarts and the display returns.</p>
         <label for="fs-file">Filesystem littlefs.bin</label>
         <input id="fs-file" type="file" accept=".bin,application/octet-stream">
         <div class="loc-actions">
