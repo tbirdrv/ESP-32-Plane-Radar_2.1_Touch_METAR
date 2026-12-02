@@ -92,6 +92,7 @@ bool s_ota_install_in_progress = false;
 constexpr const char* kOtaGitHubLatestReleaseApi =
   "https://api.github.com/repos/tbirdrv/ESP-32-Plane-Radar_2.1_Touch_METAR/releases/latest";
 constexpr const char* kOtaBoardToken = "s3touch";
+constexpr const char* kLittleFsPartitionLabel = "spiffs";
 constexpr char kOtaPrefsNamespace[] = "ota";
 constexpr char kOtaSkippedVersionKey[] = "skip_tag";
 constexpr char kRoutePersistentPath[] = "/route_dd_cache.csv";
@@ -2237,7 +2238,12 @@ bool installBinaryFromUrl(const String& url,
   int remaining = http.getSize();
   const size_t update_size = (remaining > 0) ? static_cast<size_t>(remaining)
                                              : static_cast<size_t>(UPDATE_SIZE_UNKNOWN);
-  if (!Update.begin(update_size, update_command)) {
+  const bool update_started =
+      filesystem_update
+          ? Update.begin(update_size, update_command, -1, LOW,
+                         kLittleFsPartitionLabel)
+          : Update.begin(update_size, update_command);
+  if (!update_started) {
     if (out_error != nullptr) {
       *out_error = "OTA start failed (error " + String(Update.getError()) + ")";
     }
@@ -2628,7 +2634,8 @@ void handleFsUploadData() {
       services::PersistentStorageLock lock;
       LittleFS.end();
     }
-    if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_SPIFFS)) {
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_SPIFFS, -1, LOW,
+                      kLittleFsPartitionLabel)) {
       s_fs_upload_error = "FS OTA start failed (error " + String(Update.getError()) + ")";
       return;
     }
