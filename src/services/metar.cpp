@@ -1169,6 +1169,74 @@ bool fetchIemReports(const Configuration& config, bool* present,
   return header_found;
 }
 
+void enrichMissingAirportNames(const Configuration& config,
+                               const bool* present) {
+  String ids;
+  size_t missing_count = 0;
+  for (size_t i = 0; i < config.count; ++i) {
+    if (!present[i]) {
+      continue;
+    }
+    const Report& report = s_fresh_reports[i];
+    if (report.name[0] != '\0' && strcmp(report.name, report.ident) != 0) {
+      continue;
+    }
+    if (ids.length() > 0) {
+      ids += ',';
+    }
+    ids += config.airports[i];
+    ++missing_count;
+  }
+  if (missing_count == 0) {
+    return;
+  }
+
+  JsonDocument filter;
+  filter[0]["icaoId"] = true;
+  filter[0]["site"] = true;
+  filter[0]["state"] = true;
+  JsonDocument doc;
+  const String url =
+      String("https://aviationweather.gov/api/data/stationinfo?ids=") + ids +
+      "&format=json";
+  if (!requestJson(url, doc, &filter) || !doc.is<JsonArray>()) {
+    PR_SERIAL.printf("metar: airport names unavailable for %u stations\n",
+                     static_cast<unsigned>(missing_count));
+    return;
+  }
+
+  size_t enriched_count = 0;
+  for (JsonObjectConst station : doc.as<JsonArrayConst>()) {
+    const char* ident = station["icaoId"] | "";
+    const char* site = station["site"] | "";
+    const char* state = station["state"] | "";
+    if (ident[0] == '\0' || site[0] == '\0') {
+      continue;
+    }
+    for (size_t i = 0; i < config.count; ++i) {
+      if (!present[i] || strcmp(ident, config.airports[i]) != 0) {
+        continue;
+      }
+      Report& report = s_fresh_reports[i];
+      if (report.name[0] != '\0' && strcmp(report.name, report.ident) != 0) {
+        break;
+      }
+      if (state[0] != '\0') {
+        snprintf(report.name, sizeof(report.name), "%s, %s", site, state);
+      } else {
+        strlcpy(report.name, site, sizeof(report.name));
+      }
+      ++enriched_count;
+      break;
+    }
+  }
+  if (enriched_count < missing_count) {
+    PR_SERIAL.printf("metar: airport names resolved for %u/%u stations\n",
+                     static_cast<unsigned>(enriched_count),
+                     static_cast<unsigned>(missing_count));
+  }
+}
+
 bool fetchSelectedReports() {
   Configuration config;
   if (s_mutex == nullptr ||
@@ -1190,6 +1258,7 @@ bool fetchSelectedReports() {
   if (!aviation_succeeded && !iem_succeeded) {
     return false;
   }
+  enrichMissingAirportNames(config, present);
 
   const uint32_t received_ms = millis();
   const time_t received_time = time(nullptr);

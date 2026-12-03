@@ -26,6 +26,12 @@ The METAR screen shows flight category, wind, clouds, visibility, temperature/de
 
 ## Changelog
 
+### v2026-12.2.7 - 2026-12-02
+
+**METAR station name recovery**
+
+- Restore city and state labels for METAR reports that only provide an airport identifier
+
 ### v2026-12.2.6 - 2026-12-02
 
 **Radar tag placement and refresh tuning**
