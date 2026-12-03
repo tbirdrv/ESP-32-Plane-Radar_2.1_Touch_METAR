@@ -26,6 +26,14 @@ The METAR screen shows flight category, wind, clouds, visibility, temperature/de
 
 ## Changelog
 
+### v2026-12.2.6 - 2026-12-02
+
+**Radar tag placement and refresh tuning**
+
+- Improved aircraft tag deconfliction, keeping tags within the display boundary and prioritizing separation from other tags
+- Increased ADS-B polling cadence for faster aircraft and capped the slower-traffic interval at five seconds
+- Poll METAR data only while a METAR page is being rendered
+
 ### v2026.11.27.2 - 2026-11-27
 
 **Crash diagnosis and shared I/O safeguards**

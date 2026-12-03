@@ -247,9 +247,9 @@ unsigned long speedAdaptiveFetchIntervalMs() {
   // Map traffic speed to fetch cadence:
   // - faster traffic => shorter interval
   // - slower traffic => longer interval to reduce HTTP load
-  // Keep bounds conservative around the existing 5s default.
-  constexpr unsigned long kFastIntervalMs = 3000UL;
-  constexpr unsigned long kSlowIntervalMs = 8000UL;
+  // Keep requests below the feed's 1-request-per-second limit.
+  constexpr unsigned long kFastIntervalMs = 2000UL;
+  constexpr unsigned long kSlowIntervalMs = 5000UL;
   constexpr float kFastGsKnots = 420.0f;
   constexpr float kSlowGsKnots = 80.0f;
 
@@ -2119,7 +2119,9 @@ void loop() {
     timeSync_poll();
     wifiLoop();
     services::weather::poll();
-    services::metar::poll();
+    if (ui::metarDisplayShouldRender()) {
+      services::metar::poll();
+    }
     delay(20);
     return;
   }
@@ -2202,7 +2204,9 @@ void loop() {
   }
 
   services::weather::poll();
-  services::metar::poll();
+  if (ui::metarDisplayShouldRender()) {
+    services::metar::poll();
+  }
 
   // Handle IP address screen display and timeout
   if (g_showing_ip_screen) {

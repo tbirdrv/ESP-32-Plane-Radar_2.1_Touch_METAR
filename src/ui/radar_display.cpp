@@ -785,7 +785,32 @@ struct TagPlacement {
   int marker_x = 0;
   int marker_y = 0;
   bool tag_on_right = false;
+  bool tag_centered = false;
+  bool tag_below = false;
 };
+
+bool tagPlacementFitsDisplay(const TagPlacement& placement) {
+  const int inset = radar::scalePx(4);
+  const int max_coord = radar::kSize - 1 - inset;
+  if (placement.left < inset || placement.top < inset ||
+      placement.right > max_coord || placement.bottom > max_coord) {
+    return false;
+  }
+
+  const int radius = radar::kCenterX - inset;
+  const int xs[] = {placement.left, placement.right};
+  const int ys[] = {placement.top, placement.bottom};
+  for (int x : xs) {
+    for (int y : ys) {
+      const int dx = x - radar::kCenterX;
+      const int dy = y - radar::kCenterY;
+      if (dx * dx + dy * dy > radius * radius) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
 
 bool rectsOverlap(int left_a, int top_a, int right_a, int bottom_a,
                   int left_b, int top_b, int right_b, int bottom_b,
@@ -821,26 +846,43 @@ int overlapArea(int left_a, int top_a, int right_a, int bottom_a,
 }
 
 void buildTagPlacementCandidate(int marker_x, int marker_y, int block_w,
-                                int block_h, bool tag_on_right, int y_offset,
+                                int block_h, bool tag_on_right,
+                                bool tag_centered, bool tag_below,
+                                int horizontal_offset, int y_offset,
                                 size_t plane_index, TagPlacement* out) {
   const int symbol_half =
       radar::kAircraftNoseLenPx + radar::kAircraftTailHalfPx;
 
-  int anchor_x = tag_on_right
-                     ? (marker_x + symbol_half + radar::kAircraftLabelGapPx)
-                     : (marker_x - symbol_half - radar::kAircraftLabelGapPx);
-
-  if (tag_on_right) {
-    anchor_x = std::max(1, std::min(anchor_x, radar::kSize - block_w - 1));
-    out->left = anchor_x;
-    out->right = anchor_x + block_w;
+  int anchor_x = marker_x;
+  if (tag_centered) {
+    anchor_x = std::max(block_w / 2 + 1,
+                        std::min(anchor_x, radar::kSize - block_w / 2 - 1));
+    out->left = anchor_x - block_w / 2;
+    out->right = out->left + block_w;
   } else {
-    anchor_x = std::max(block_w + 1, std::min(anchor_x, radar::kSize - 1));
-    out->left = anchor_x - block_w;
-    out->right = anchor_x;
+    anchor_x = tag_on_right
+                   ? (marker_x + symbol_half + radar::kAircraftLabelGapPx +
+                      horizontal_offset)
+                   : (marker_x - symbol_half - radar::kAircraftLabelGapPx -
+                      horizontal_offset);
+
+    if (tag_on_right) {
+      anchor_x = std::max(1, std::min(anchor_x, radar::kSize - block_w - 1));
+      out->left = anchor_x;
+      out->right = anchor_x + block_w;
+    } else {
+      anchor_x = std::max(block_w + 1, std::min(anchor_x, radar::kSize - 1));
+      out->left = anchor_x - block_w;
+      out->right = anchor_x;
+    }
   }
 
-  int top = (marker_y - block_h / 2) + y_offset;
+  int top = tag_centered
+                ? (tag_below
+                       ? marker_y + symbol_half + radar::kAircraftLabelGapPx
+                       : marker_y - symbol_half - radar::kAircraftLabelGapPx -
+                             block_h)
+                : ((marker_y - block_h / 2) + y_offset);
   top = std::max(1, std::min(top, radar::kSize - block_h - 1));
 
   out->plane_index = plane_index;
@@ -850,54 +892,103 @@ void buildTagPlacementCandidate(int marker_x, int marker_y, int block_w,
   out->marker_x = marker_x;
   out->marker_y = marker_y;
   out->tag_on_right = tag_on_right;
+  out->tag_centered = tag_centered;
+  out->tag_below = tag_below;
 }
 
-int selfOverlapPenalty(const TagPlacement& candidate, int marker_x, int marker_y,
-                       const services::adsb::Aircraft& target) {
-  // Prefer labels that avoid covering the aircraft symbol.
-  const int symbol_pad = radar::scalePx(3);
-  const int symbol_half =
-      radar::kAircraftNoseLenPx + radar::kAircraftTailHalfPx + symbol_pad;
-  const int plane_left = marker_x - symbol_half;
-  const int plane_top = marker_y - symbol_half;
-  const int plane_right = marker_x + symbol_half;
-  const int plane_bottom = marker_y + symbol_half;
-  const int plane_overlap = overlapArea(candidate.left, candidate.top,
-                                        candidate.right, candidate.bottom,
-                                        plane_left, plane_top,
-                                        plane_right, plane_bottom);
+struct TagPlacementScore {
+  int tag_overlap_hits = 0;
+  int tag_overlap_area = 0;
+  int other_aircraft_marker_overlap = 0;
+  int distance_sq = 0;
+  int direction_penalty = 0;
+  int side_penalty = 0;
+};
 
-  int vector_overlap = 0;
-  const int len = speedLineLengthPx(target.gs_knots);
-  if (len > 0) {
-    int tip_x = 0;
-    int tip_y = 0;
-    noseTip(marker_x, marker_y, target.nose_deg, &tip_x, &tip_y);
+bool isBetterTagPlacementScore(const TagPlacementScore& candidate,
+                               const TagPlacementScore& current) {
+  if (candidate.tag_overlap_hits != current.tag_overlap_hits) {
+    return candidate.tag_overlap_hits < current.tag_overlap_hits;
+  }
+  if (candidate.tag_overlap_area != current.tag_overlap_area) {
+    return candidate.tag_overlap_area < current.tag_overlap_area;
+  }
+  if (candidate.other_aircraft_marker_overlap !=
+      current.other_aircraft_marker_overlap) {
+    return candidate.other_aircraft_marker_overlap <
+           current.other_aircraft_marker_overlap;
+  }
+  if (candidate.distance_sq != current.distance_sq) {
+    return candidate.distance_sq < current.distance_sq;
+  }
+  if (candidate.direction_penalty != current.direction_penalty) {
+    return candidate.direction_penalty < current.direction_penalty;
+  }
+  return candidate.side_penalty < current.side_penalty;
+}
 
-    constexpr float kDegToRad = 0.01745329252f;
-    const float rad = target.track_deg * kDegToRad;
-    int ex = tip_x + static_cast<int>(lroundf(sinf(rad) * len));
-    int ey = tip_y - static_cast<int>(lroundf(cosf(rad) * len));
-    clipPointToOuterRing(tip_x, tip_y, &ex, &ey);
+TagPlacementScore tagPlacementScore(const TagPlacement& candidate,
+                                    int marker_x, int marker_y,
+                                    const TagPlacement* placed,
+                                    size_t placed_count, bool prefer_right,
+                                    int step, float forward_x,
+                                    float forward_y) {
+  TagPlacementScore score{};
+  constexpr int kAvoidPadding = 2;
 
-    if (!(ex == tip_x && ey == tip_y)) {
-      const int vec_pad = static_cast<int>(radar::kAircraftTrackLineHalfWidth) + radar::scalePx(3);
-      const int vec_left = std::min(tip_x, ex) - vec_pad;
-      const int vec_top = std::min(tip_y, ey) - vec_pad;
-      const int vec_right = std::max(tip_x, ex) + vec_pad;
-      const int vec_bottom = std::max(tip_y, ey) + vec_pad;
-      vector_overlap = overlapArea(candidate.left, candidate.top,
-                                   candidate.right, candidate.bottom,
-                                   vec_left, vec_top, vec_right, vec_bottom);
+  for (size_t i = 0; i < placed_count; ++i) {
+    if (placed[i].plane_index == candidate.plane_index) {
+      continue;
+    }
+    if (rectsOverlap(candidate.left, candidate.top, candidate.right,
+                     candidate.bottom, placed[i].left, placed[i].top,
+                     placed[i].right, placed[i].bottom, kAvoidPadding)) {
+      ++score.tag_overlap_hits;
+      score.tag_overlap_area +=
+          overlapArea(candidate.left, candidate.top, candidate.right,
+                      candidate.bottom, placed[i].left, placed[i].top,
+                      placed[i].right, placed[i].bottom);
     }
   }
 
-  if (plane_overlap == 0 && vector_overlap == 0) {
-    return 0;
+  const int symbol_half =
+      radar::kAircraftNoseLenPx + radar::kAircraftTailHalfPx;
+  const int marker_pad = radar::scalePx(8);
+  for (size_t i = 0; i < placed_count; ++i) {
+    if (placed[i].plane_index == candidate.plane_index) {
+      continue;
+    }
+    const int marker_left = placed[i].marker_x - symbol_half - marker_pad;
+    const int marker_right = placed[i].marker_x + symbol_half + marker_pad;
+    const int marker_top = placed[i].marker_y - symbol_half - marker_pad;
+    const int marker_bottom = placed[i].marker_y + symbol_half + marker_pad;
+    if (rectsOverlap(candidate.left, candidate.top, candidate.right,
+                     candidate.bottom, marker_left, marker_top, marker_right,
+                     marker_bottom, 0)) {
+      ++score.other_aircraft_marker_overlap;
+    }
   }
 
-  // Keep this below the label-overlap penalty so label separation still wins.
-  return 12000 + (plane_overlap * 2) + vector_overlap;
+  const int label_center_x = (candidate.left + candidate.right) / 2;
+  const int label_center_y = (candidate.top + candidate.bottom) / 2;
+  const int dx = label_center_x - marker_x;
+  const int dy = label_center_y - marker_y;
+
+  score.distance_sq = dx * dx + dy * dy;
+
+  const float ahead_projection = dx * forward_x + dy * forward_y;
+  if (ahead_projection > 0.0f) {
+    score.direction_penalty +=
+        10000 + static_cast<int>(ahead_projection * 100.0f);
+  }
+  if (dy < 0) {
+    score.direction_penalty += 4000;
+  }
+
+  if (!candidate.tag_centered && candidate.tag_on_right != prefer_right) {
+    score.side_penalty = step * 40;
+  }
+  return score;
 }
 
 void chooseTagPlacement(int marker_x, int marker_y,
@@ -912,119 +1003,108 @@ void chooseTagPlacement(int marker_x, int marker_y,
   const int block_h = line_h * 3;
 
   const bool prefer_right = marker_x < radar::kCenterX;
+  constexpr float kDegToRad = 0.01745329252f;
+  const float heading_deg =
+      (target.gs_knots > 0.0f) ? target.track_deg : target.nose_deg;
+  const float heading_rad = heading_deg * kDegToRad;
+  const float forward_x = sinf(heading_rad);
+  const float forward_y = -cosf(heading_rad);
   const int step = block_h + radar::scalePx(2);
-  const int y_offsets[] = {0, -step, step, -2 * step, 2 * step, -3 * step, 3 * step};
-  constexpr int kAvoidPadding = 2;  // Reduced from 6 to bring labels closer
+  const int y_offsets[] = {0, -step, step, -2 * step, 2 * step,
+                           -3 * step, 3 * step, -4 * step, 4 * step};
+  const int horizontal_offsets[] = {0, block_w};
 
   bool best_set = false;
-  int best_score = 0;
+  TagPlacementScore best_score{};
   TagPlacement best{};
 
-  // First try: prefer on-screen placements. Second try: allow off-screen if needed.
-  for (int screen_try = 0; screen_try < 2; ++screen_try) {
-    const bool require_on_screen = (screen_try == 0);
-    
-    for (int side_try = 0; side_try < 2; ++side_try) {
-      const bool tag_on_right = (side_try == 0) ? prefer_right : !prefer_right;
+  auto consider = [&](bool tag_on_right, bool tag_centered, bool tag_below,
+                      int horizontal_offset, int y_offset) {
+    TagPlacement candidate{};
+    buildTagPlacementCandidate(marker_x, marker_y, block_w, block_h,
+                               tag_on_right, tag_centered, tag_below,
+                               horizontal_offset, y_offset, plane_index,
+                               &candidate);
+    if (!tagPlacementFitsDisplay(candidate)) {
+      return;
+    }
+    const TagPlacementScore score =
+        tagPlacementScore(candidate, marker_x, marker_y, placed, placed_count,
+                          prefer_right, step, forward_x, forward_y);
+    if (!best_set || isBetterTagPlacementScore(score, best_score)) {
+      best = candidate;
+      best_score = score;
+      best_set = true;
+    }
+  };
+
+  for (int side_try = 0; side_try < 2; ++side_try) {
+    const bool tag_on_right = (side_try == 0) ? prefer_right : !prefer_right;
+    for (int xi = 0;
+         xi < static_cast<int>(sizeof(horizontal_offsets) /
+                               sizeof(horizontal_offsets[0]));
+         ++xi) {
       for (int yi = 0;
            yi < static_cast<int>(sizeof(y_offsets) / sizeof(y_offsets[0]));
            ++yi) {
-        TagPlacement candidate{};
-        buildTagPlacementCandidate(marker_x, marker_y, block_w, block_h,
-                                   tag_on_right, y_offsets[yi], plane_index,
-                                   &candidate);
-
-        // Check if off-screen and we're requiring on-screen
-        const bool is_off_screen = (candidate.left < 0 || candidate.right > radar::kSize ||
-                                    candidate.top < 0 || candidate.bottom > radar::kSize);
-        if (require_on_screen && is_off_screen) {
-          continue;  // Skip off-screen candidates in first pass
-        }
-
-        int overlap_hits = 0;
-        int overlap_sum = 0;
-        int other_aircraft_marker_overlap = 0;  // Penalty for overlapping other aircraft markers
-        
-        for (size_t i = 0; i < placed_count; ++i) {
-          if (!rectsOverlap(candidate.left, candidate.top, candidate.right,
-                            candidate.bottom, placed[i].left, placed[i].top,
-                            placed[i].right, placed[i].bottom,
-                            kAvoidPadding)) {
-            continue;
-          }
-          ++overlap_hits;
-          overlap_sum += overlapArea(candidate.left, candidate.top,
-                                     candidate.right, candidate.bottom,
-                                     placed[i].left, placed[i].top,
-                                     placed[i].right, placed[i].bottom);
-        }
-        
-        // Check for overlap with OTHER aircraft markers (not just labels)
-        const int symbol_half = radar::kAircraftNoseLenPx + radar::kAircraftTailHalfPx;
-        const int marker_pad = radar::scalePx(8);
-        for (size_t i = 0; i < placed_count; ++i) {
-          const int marker_left = placed[i].marker_x - symbol_half - marker_pad;
-          const int marker_right = placed[i].marker_x + symbol_half + marker_pad;
-          const int marker_top = placed[i].marker_y - symbol_half - marker_pad;
-          const int marker_bottom = placed[i].marker_y + symbol_half + marker_pad;
-          
-          if (rectsOverlap(candidate.left, candidate.top, candidate.right,
-                           candidate.bottom, marker_left, marker_top,
-                           marker_right, marker_bottom, 0)) {
-            other_aircraft_marker_overlap += 800000;  // Very heavy penalty
-          }
-        }
-
-        // Calculate distance from label center to aircraft marker (to keep labels close)
-        const int label_center_x = (candidate.left + candidate.right) / 2;
-        const int label_center_y = (candidate.top + candidate.bottom) / 2;
-        const int dx = label_center_x - marker_x;
-        const int dy = label_center_y - marker_y;
-        const int distance_sq = dx * dx + dy * dy;
-        
-        int score = 0;
-        // Distance is the TOP priority - pull labels very close to their aircraft
-        score += distance_sq * 2;
-        // Don't overlap other aircraft markers - they have priority
-        score += other_aircraft_marker_overlap * 10;
-        // Lower altitude aircraft labels can be overlapped by higher ones
-        // (placed_tags are sorted low-alt first, so we can safely overlap them)
-        score += overlap_hits * 5000;  // Very light penalty for overlapping lower-alt labels
-        score += overlap_sum / 5;  // Even lighter penalty for overlap area
-        score += selfOverlapPenalty(candidate, marker_x, marker_y, target) / 100;
-        if (tag_on_right != prefer_right) {
-          score += step * 150;
-        }
-
-        if (!best_set || score < best_score) {
-          best = candidate;
-          best_score = score;
-          best_set = true;
-        }
-        if (score == 0) {
-          break;
-        }
-      }
-      if (best_set && best_score == 0) {
-        break;
+        consider(tag_on_right, false, false, horizontal_offsets[xi],
+                   y_offsets[yi]);
       }
     }
-    
-    // If we found a good on-screen candidate, use it
-    if (best_set && !require_on_screen) {
-      break;
-    }
-    // If first pass found something, use it even if not perfect
-    if (best_set && require_on_screen) {
-      break;
-    }
+  }
+  consider(false, true, false, 0, 0);
+  consider(false, true, true, 0, 0);
+
+  if (!best_set) {
+    best.plane_index = plane_index;
+    best.anchor_x = radar::kCenterX;
+    best.left = best.anchor_x - block_w / 2;
+    best.right = best.left + block_w;
+    best.top = radar::kCenterY - block_h / 2;
+    best.bottom = best.top + block_h;
+    best.marker_x = marker_x;
+    best.marker_y = marker_y;
+    best.tag_centered = true;
+    best.tag_below = marker_y < radar::kCenterY;
   }
 
   *out = best;
 }
 
+void optimizeTagPlacements(TagPlacement* placements, size_t first,
+                           size_t count,
+                           const services::adsb::Aircraft* planes) {
+  constexpr int kOptimizationPasses = 2;
+  for (int pass = 0; pass < kOptimizationPasses; ++pass) {
+    if ((pass % 2) == 0) {
+      for (size_t i = first; i < count; ++i) {
+        const size_t plane_index = placements[i].plane_index;
+        TagPlacement improved{};
+        chooseTagPlacement(placements[i].marker_x, placements[i].marker_y,
+                           planes[plane_index], plane_index, placements, count,
+                           &improved);
+        placements[i] = improved;
+      }
+    } else {
+      for (size_t i = count; i > first; --i) {
+        const size_t placement_index = i - 1;
+        const size_t plane_index = placements[placement_index].plane_index;
+        TagPlacement improved{};
+        chooseTagPlacement(placements[placement_index].marker_x,
+                           placements[placement_index].marker_y,
+                           planes[plane_index], plane_index, placements, count,
+                           &improved);
+        placements[placement_index] = improved;
+      }
+    }
+  }
+}
+
 void drawAircraftTagWithPlacement(const services::adsb::Aircraft& target,
                                   const TagPlacement& placement, bool is_emergency) {
+  if (!tagPlacementFitsDisplay(placement)) {
+    return;
+  }
   initTagLabelMetrics();
   applyTagStyle();
 
@@ -1033,19 +1113,29 @@ void drawAircraftTagWithPlacement(const services::adsb::Aircraft& target,
 
   // Leader line: from tag inner edge midpoint to the aircraft marker.
   {
-    const int mid_y = (placement.top + placement.bottom) / 2;
-    const int tag_edge_x = placement.tag_on_right ? placement.left : placement.right;
+    const int tag_edge_x =
+        placement.tag_centered
+            ? (placement.left + placement.right) / 2
+            : (placement.tag_on_right ? placement.left : placement.right);
+    const int tag_edge_y =
+        placement.tag_centered
+            ? (placement.tag_below ? placement.top : placement.bottom)
+            : ((placement.top + placement.bottom) / 2);
     // Only draw when the line would be visible (not degenerate).
-    if (tag_edge_x != placement.marker_x || mid_y != placement.marker_y) {
-      s_draw->drawLine(tag_edge_x, mid_y,
+    if (tag_edge_x != placement.marker_x || tag_edge_y != placement.marker_y) {
+      s_draw->drawLine(tag_edge_x, tag_edge_y,
                        placement.marker_x, placement.marker_y,
                        leader_color);
     }
   }
 
   int ly = placement.top;
-  s_draw->setTextDatum(placement.tag_on_right ? textdatum_t::top_left
-                                               : textdatum_t::top_right);
+  const textdatum_t tag_datum =
+      placement.tag_centered
+          ? textdatum_t::top_center
+          : (placement.tag_on_right ? textdatum_t::top_left
+                                    : textdatum_t::top_right);
+  s_draw->setTextDatum(tag_datum);
 
   if (target.callsign[0] != '\0') {
     const uint16_t callsign_color = is_emergency ? emergency_red : radar::kColorLabel;
@@ -1057,7 +1147,10 @@ void drawAircraftTagWithPlacement(const services::adsb::Aircraft& target,
       const int text_w = s_draw->textWidth(target.callsign);
       const int underline_y = ly + s_draw->fontHeight() - 2;
       int line_x_start, line_x_end;
-      if (placement.tag_on_right) {
+      if (placement.tag_centered) {
+        line_x_start = placement.anchor_x - text_w / 2;
+        line_x_end = line_x_start + text_w;
+      } else if (placement.tag_on_right) {
         line_x_start = placement.anchor_x;
         line_x_end = placement.anchor_x + text_w;
       } else {
@@ -1082,7 +1175,13 @@ void drawAircraftTagWithPlacement(const services::adsb::Aircraft& target,
       const int type_width = s_draw->textWidth(target.type);
       const int speed_width = s_draw->textWidth(speed);
       const int gap_width = s_draw->textWidth(" ");
-      if (placement.tag_on_right) {
+      if (placement.tag_centered) {
+        const int total_width = type_width + gap_width + speed_width;
+        const int type_x = placement.anchor_x - total_width / 2;
+        s_draw->drawString(target.type, type_x, ly);
+        s_draw->setTextColor(groundSpeedColor(target.gs_knots), radar::kColorBackground);
+        s_draw->drawString(speed, type_x + type_width + gap_width, ly);
+      } else if (placement.tag_on_right) {
         s_draw->drawString(target.type, placement.anchor_x, ly);
         s_draw->setTextColor(groundSpeedColor(target.gs_knots), radar::kColorBackground);
         s_draw->drawString(speed, placement.anchor_x + type_width + gap_width, ly);
@@ -1251,9 +1350,13 @@ void drawAircraft() {
     TagPlacement placement{};
     chooseTagPlacement(x, y, planes[i], i, placed_tags,
                        placed_tag_count, &placement);
-    drawAircraftTagWithPlacement(planes[i], placement, false);  // false = not_emergency
     placed_tags[placed_tag_count] = placement;
     ++placed_tag_count;
+  }
+  optimizeTagPlacements(placed_tags, 0, placed_tag_count, planes);
+  for (size_t t = 0; t < placed_tag_count; ++t) {
+    drawAircraftTagWithPlacement(planes[placed_tags[t].plane_index],
+                                 placed_tags[t], false);
   }
 
   // Drive buzzer in sync with emergency blink, silence it if no emergencies
@@ -1264,6 +1367,7 @@ void drawAircraft() {
   if (emergency_count > 0) {
     sortDrawItemsLowAltFirst(emergency_items, emergency_count, planes);
     const bool tag_visible = shouldBlinkEmergencyTag();
+    const size_t first_emergency_tag = placed_tag_count;
     s_tag_scale = 1.25f;  // Emergency tags 25% larger
     for (size_t d = 0; d < emergency_count; ++d) {
       const size_t i = emergency_items[d].index;
@@ -1280,9 +1384,16 @@ void drawAircraft() {
         TagPlacement placement{};
         chooseTagPlacement(x, y, planes[i], i, placed_tags,
                            placed_tag_count, &placement);
-        drawAircraftTagWithPlacement(planes[i], placement, true);  // true = is_emergency
         placed_tags[placed_tag_count] = placement;
         ++placed_tag_count;
+      }
+    }
+    if (tag_visible) {
+      optimizeTagPlacements(placed_tags, first_emergency_tag,
+                            placed_tag_count, planes);
+      for (size_t t = first_emergency_tag; t < placed_tag_count; ++t) {
+        drawAircraftTagWithPlacement(planes[placed_tags[t].plane_index],
+                                     placed_tags[t], true);
       }
     }
     s_tag_scale = 1.0f;  // Reset scale
@@ -2646,6 +2757,7 @@ bool findAircraftAtPoint(int x, int y, services::adsb::Aircraft* selected) {
       placed_tags[placed_tag_count] = placement;
       ++placed_tag_count;
     }
+    optimizeTagPlacements(placed_tags, 0, placed_tag_count, planes);
   }
 
   int32_t best_alt_ft = INT32_MIN;
