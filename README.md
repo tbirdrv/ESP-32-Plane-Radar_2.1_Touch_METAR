@@ -24,7 +24,19 @@ Configure METARs at `/metar` in the device portal: enter a reference ICAO airpor
 
 The METAR screen shows flight category, wind, clouds, visibility, temperature/dew point, altimeter, decoded present weather, runway directions, and local/observation times; raw METAR text is omitted for readability. Reports older than 15 minutes retain their values with a stale warning; invalid fields are suppressed and identified with a red warning. Local time uses the existing approximate location-based timezone estimate. Runway directions are approximate, derived from bundled runway alignment data, and unavailable for airports outside that dataset; they are not operational runway recommendations.
 
+On a METAR page, tap **WX** at 9 o'clock for that station's three-day Open-Meteo forecast, or **TAF** at 3 o'clock for a decoded AviationWeather.gov TAF summary. If the station has no current TAF, the device searches nearby TAF stations within 25 miles, in distance order, and labels the actual TAF station and its distance. No nearby TAF is shown if no current report is found. TAF periods use UTC and can be stepped through with PREV and NEXT. These summaries omit some TAF details; consult the official full TAF for operational use. Tap BACK to return; the pages also close after 30 seconds. Forecasts and TAFs are loaded when opened, cached in PSRAM, and refreshed hourly thereafter while a METAR page is visible. The cache is cleared on reboot and holds at most 40 airport/product pairs, evicting the least recently used. Requests share the existing METAR background worker; an already-running request may finish after leaving the page. A refresh due while radar is visible waits until a METAR page is visible.
+
+Weather requests may show a memory warning when internal heap is fragmented; try again later.
+
 ## Changelog
+
+### v2026-12.10.1 - 2026-12-10
+
+**Airport weather pages**
+
+- Added three-day airport forecasts and decoded TAF summaries with labeled nearby-station fallback
+- Added larger WX and TAF buttons and readable detail-page layouts on the round display
+- Refresh METARs every five minutes and opened weather products hourly while a METAR page is visible
 
 ### v2026-12.2.7 - 2026-12-02
 

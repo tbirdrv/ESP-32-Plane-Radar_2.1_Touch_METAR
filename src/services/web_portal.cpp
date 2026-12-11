@@ -1507,6 +1507,10 @@ void handleGetDetailedStats() {
   uint32_t min_free_heap = esp_get_minimum_free_heap_size();
   doc["free_heap_kb"] = free_heap / 1024;
   doc["min_free_heap_kb"] = min_free_heap / 1024;
+  doc["internal_free_heap_bytes"] =
+      heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  doc["internal_largest_block_bytes"] =
+      heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   doc["cpu_freq_mhz"] = getCpuFrequencyMhz();
   
   // Uptime

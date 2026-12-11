@@ -182,7 +182,8 @@ bool parseTemperatureVariant(JsonVariantConst value, float* out_temperature) {
 }
 
 bool fetchTemperatureFromOpenMeteo(double lat, double lon, float* out_temperature,
-                                   ForecastData* out_forecast) {
+                                   ForecastData* out_forecast,
+                                   bool (*cancelled)() = nullptr) {
   String url =
       "https://api.open-meteo.com/v1/forecast?latitude=" +
       String(lat, 4) + "&longitude=" + String(lon, 4) +
@@ -195,6 +196,9 @@ bool fetchTemperatureFromOpenMeteo(double lat, double lon, float* out_temperatur
                                                              : "fahrenheit");
 
   services::PersistentStorageLock lock;
+  if (cancelled != nullptr && cancelled()) {
+    return false;
+  }
   WiFiClientSecure client;
   client.setInsecure();
   client.setTimeout(kRequestTimeoutMs);
@@ -782,6 +786,20 @@ const char* temperatureUnitCode() { return unitCode(s_temperature_unit); }
 bool hasForecast() { return s_has_forecast; }
 
 const ForecastData& forecast() { return s_forecast_data; }
+
+bool fetchForecastForLocation(double latitude, double longitude,
+                              ForecastData* out_forecast,
+                              bool (*cancelled)()) {
+  if (out_forecast == nullptr || WiFi.status() != WL_CONNECTED ||
+      !std::isfinite(latitude) || !std::isfinite(longitude) ||
+      latitude < -90.0 || latitude > 90.0 ||
+      longitude < -180.0 || longitude > 180.0) {
+    return false;
+  }
+  float temperature = NAN;
+  return fetchTemperatureFromOpenMeteo(latitude, longitude, &temperature,
+                                       out_forecast, cancelled);
+}
 
 void saveTemperatureUnitFromPortal(const char* unit_value) {
   if (unit_value != nullptr && (unit_value[0] == 'C' || unit_value[0] == 'c') &&

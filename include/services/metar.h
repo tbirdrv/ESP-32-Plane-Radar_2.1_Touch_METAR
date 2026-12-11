@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "services/weather.h"
+
 namespace services::metar {
 
 constexpr size_t kMaxSelectedAirports = 20;
@@ -63,6 +65,43 @@ struct RefreshStatus {
   uint8_t completed_reports = 0;
   uint8_t total_reports = 0;
 };
+
+constexpr size_t kMaxTafPeriods = 16;
+struct TafPeriod {
+  uint32_t from = 0;
+  uint32_t to = 0;
+  char change[16] = "";
+  char wind[32] = "";
+  char visibility[16] = "";
+  char weather[64] = "";
+  char clouds[96] = "";
+  char other[128] = "";
+};
+
+enum class AirportWeatherKind : uint8_t { kForecast, kTaf };
+enum class AirportWeatherStatus : uint8_t {
+  kIdle, kPending, kReady, kUnavailable, kError
+};
+struct AirportWeatherResult {
+  AirportWeatherKind kind = AirportWeatherKind::kForecast;
+  AirportWeatherStatus status = AirportWeatherStatus::kIdle;
+  char ident[5] = "";
+  char error[64] = "";
+  char taf_station[5] = "";
+  float taf_distance_miles = 0.0f;
+  services::weather::ForecastData forecast;
+  uint32_t valid_from = 0;
+  uint32_t valid_to = 0;
+  size_t period_count = 0;
+  bool truncated = false;
+  TafPeriod periods[kMaxTafPeriods];
+};
+
+bool requestAirportWeather(AirportWeatherKind kind, const Report& report);
+bool copyAirportWeather(AirportWeatherKind kind, const char* ident,
+                        AirportWeatherResult* out);
+void cancelAirportWeather();
+void cancelAirportWeather(AirportWeatherKind kind, const char* ident);
 
 void init();
 void poll();

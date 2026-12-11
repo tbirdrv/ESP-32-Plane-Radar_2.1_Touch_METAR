@@ -11,8 +11,11 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <memory>
+#include <new>
 
 #include "config.h"
 #include "services/persistent_storage.h"
@@ -34,6 +37,7 @@ constexpr uint16_t kMinRadarDwellSeconds = 5;
 constexpr uint16_t kMaxRadarDwellSeconds = 300;
 constexpr unsigned long kRefreshIntervalMs = 5UL * 60UL * 1000UL;
 constexpr unsigned long kRetryIntervalMs = kRefreshIntervalMs;
+constexpr unsigned long kAirportWeatherRefreshMs = 60UL * 60UL * 1000UL;
 constexpr uint32_t kMinHeapForTlsBytes = 45000;
 constexpr uint32_t kMinLargestBlockForTlsBytes = 20000;
 constexpr uint32_t kMetarTaskStackBytes = 20 * 1024;
@@ -44,6 +48,8 @@ constexpr uint16_t kConnectTimeoutMs = 3000;
 constexpr uint16_t kRequestTimeoutMs = 12000;
 constexpr uint16_t kTlsHandshakeTimeoutSec = 5;
 constexpr double kEarthRadiusKm = 6371.0;
+constexpr double kTafFallbackRadiusKm = 25.0 * 1.609344;
+constexpr size_t kTafBoxResultLimit = 400;
 
 struct Configuration {
   char base[5] = "";
@@ -77,6 +83,31 @@ uint8_t s_refresh_total_reports = 0;
 bool s_has_attempted_refresh = false;
 unsigned long s_last_refresh_ms = 0;
 unsigned long s_last_attempt_ms = 0;
+SemaphoreHandle_t s_airport_weather_mutex = nullptr;
+struct AirportWeatherRequest {
+  AirportWeatherKind kind = AirportWeatherKind::kForecast;
+  AirportWeatherStatus status = AirportWeatherStatus::kIdle;
+  char ident[5] = "";
+};
+AirportWeatherRequest s_airport_weather;
+AirportWeatherResult* s_airport_weather_work = nullptr;
+const AirportWeatherResult kEmptyAirportWeather;
+Report s_airport_weather_report;
+bool s_airport_weather_cancelled = false;
+bool s_airport_weather_requested = false;
+struct AirportWeatherCacheEntry {
+  AirportWeatherResult* result = nullptr;
+  double latitude_deg = 0.0;
+  double longitude_deg = 0.0;
+  bool has_location = false;
+  unsigned long last_attempt_ms = 0;
+  unsigned long last_used_ms = 0;
+  bool attempted = false;
+};
+AirportWeatherCacheEntry s_airport_weather_cache[kMaxSelectedAirports * 2];
+int s_airport_weather_slot = -1;
+unsigned long s_airport_weather_previous_attempt_ms = 0;
+bool s_airport_weather_previously_attempted = false;
 
 bool validIdent(const char* value) {
   if (value == nullptr || strlen(value) != 4) {
@@ -149,7 +180,9 @@ double distanceKm(double lat1, double lon1, double lat2, double lon2) {
 }
 
 bool requestJson(const String& url, JsonDocument& doc,
-                 const JsonDocument* filter = nullptr) {
+                 const JsonDocument* filter = nullptr,
+                 int* response_status = nullptr,
+                 bool (*cancelled)() = nullptr) {
   if (WiFi.status() != WL_CONNECTED) {
     return false;
   }
@@ -168,6 +201,9 @@ bool requestJson(const String& url, JsonDocument& doc,
   }
 
   services::PersistentStorageLock lock;
+  if (cancelled != nullptr && cancelled()) {
+    return false;
+  }
   WiFiClientSecure client;
   client.setInsecure();
   client.setTimeout(kRequestTimeoutMs);
@@ -184,6 +220,9 @@ bool requestJson(const String& url, JsonDocument& doc,
   http.setReuse(false);
 
   const int status = http.GET();
+  if (response_status != nullptr) {
+    *response_status = status;
+  }
   if (status != HTTP_CODE_OK) {
     PR_SERIAL.printf("metar: HTTP %d for %s\n", status, url.c_str());
     http.end();
@@ -197,9 +236,370 @@ bool requestJson(const String& url, JsonDocument& doc,
   http.end();
   if (error) {
     PR_SERIAL.printf("metar: JSON parse failed: %s\n", error.c_str());
+    if (cancelled != nullptr && s_airport_weather_work->error[0] == '\0') {
+      snprintf(s_airport_weather_work->error,
+               sizeof(s_airport_weather_work->error),
+               "TAF JSON: %s", error.c_str());
+    }
     return false;
   }
   return true;
+}
+
+void decodeWeather(char* weather, size_t length);
+bool airportWeatherCancelled();
+bool airportWeatherRequestBlocked();
+
+void fetchTaf(AirportWeatherResult& result, const char* station) {
+  JsonDocument filter;
+  filter[0]["icaoId"] = true;
+  filter[0]["validTimeFrom"] = true;
+  filter[0]["validTimeTo"] = true;
+  filter[0]["fcsts"] = true;
+  JsonDocument doc;
+  int status = 0;
+  const String url = String("https://aviationweather.gov/api/data/taf?ids=") +
+                     station + "&format=json";
+  if (!requestJson(url, doc, &filter, &status, airportWeatherRequestBlocked)) {
+    result.status = status == HTTP_CODE_NO_CONTENT
+                        ? AirportWeatherStatus::kUnavailable
+                        : AirportWeatherStatus::kError;
+    if (result.status == AirportWeatherStatus::kError && result.error[0] == '\0') {
+      snprintf(result.error, sizeof(result.error), "TAF request failed (%d)", status);
+    }
+    return;
+  }
+  JsonArrayConst reports = doc.as<JsonArrayConst>();
+  if (reports.isNull()) {
+    result.status = AirportWeatherStatus::kError;
+    return;
+  }
+  if (reports.size() == 0) {
+    result.status = AirportWeatherStatus::kUnavailable;
+    return;
+  }
+  JsonObjectConst taf = reports[0];
+  const char* ident = taf["icaoId"] | "";
+  result.valid_from = taf["validTimeFrom"] | 0UL;
+  result.valid_to = taf["validTimeTo"] | 0UL;
+  const time_t now = time(nullptr);
+  if (strcmp(ident, station) != 0 || result.valid_from == 0 ||
+      result.valid_to <= result.valid_from) {
+    result.status = AirportWeatherStatus::kError;
+    return;
+  }
+  if (now >= 1577836800 && static_cast<uint64_t>(now) >= result.valid_to) {
+    result.status = AirportWeatherStatus::kUnavailable;
+    return;
+  }
+  JsonArrayConst periods = taf["fcsts"].as<JsonArrayConst>();
+  if (periods.isNull() || periods.size() == 0) {
+    result.status = AirportWeatherStatus::kError;
+    return;
+  }
+  for (JsonObjectConst item : periods) {
+    if (result.period_count >= kMaxTafPeriods) {
+      result.truncated = true;
+      break;
+    }
+    TafPeriod& period = result.periods[result.period_count++];
+    period.from = item["timeFrom"] | 0UL;
+    period.to = item["timeTo"] | 0UL;
+    if (period.from == 0 || period.to <= period.from) {
+      result.status = AirportWeatherStatus::kError;
+      return;
+    }
+    const char* change = item["fcstChange"] | "BASE";
+    const int probability = item["probability"] | 0;
+    if (probability > 0) {
+      snprintf(period.change, sizeof(period.change), "%s %d%%", change,
+               probability);
+    } else {
+      strlcpy(period.change, change, sizeof(period.change));
+    }
+    if (!item["wspd"].isNull()) {
+      const String direction = item["wdir"].isNull()
+                                   ? String("---")
+                                   : item["wdir"].as<String>();
+      const int speed = item["wspd"].as<int>();
+      if (speed == 0 && item["wgst"].isNull()) {
+        strlcpy(period.wind, "Calm", sizeof(period.wind));
+      } else if (!item["wgst"].isNull()) {
+        snprintf(period.wind, sizeof(period.wind), "%s / %d gust %d kt",
+                 direction.c_str(), speed, item["wgst"].as<int>());
+      } else {
+        snprintf(period.wind, sizeof(period.wind), "%s / %d kt",
+                 direction.c_str(), speed);
+      }
+    } else {
+      strlcpy(period.wind, "Not specified", sizeof(period.wind));
+    }
+    if (!item["visib"].isNull()) {
+      const String visibility = item["visib"].as<String>();
+      snprintf(period.visibility, sizeof(period.visibility), "%s mi",
+               visibility.c_str());
+    } else {
+      strlcpy(period.visibility, "Not specified", sizeof(period.visibility));
+    }
+    strlcpy(period.weather, item["wxString"] | "Not specified",
+            sizeof(period.weather));
+    if (!item["wxString"].isNull()) {
+      decodeWeather(period.weather, sizeof(period.weather));
+    }
+    for (JsonObjectConst cloud : item["clouds"].as<JsonArrayConst>()) {
+      char layer[40];
+      const char* cover = cloud["cover"] | "?";
+      if (strcmp(cover, "FEW") == 0) cover = "Few";
+      else if (strcmp(cover, "SCT") == 0) cover = "Scattered";
+      else if (strcmp(cover, "BKN") == 0) cover = "Broken";
+      else if (strcmp(cover, "OVC") == 0) cover = "Overcast";
+      else if (strcmp(cover, "SKC") == 0 || strcmp(cover, "CLR") == 0) cover = "Clear";
+      const char* cloud_type = cloud["type"] | "";
+      if (cloud["base"].isNull()) {
+        snprintf(layer, sizeof(layer), "%s %s", cover, cloud_type);
+      } else {
+        snprintf(layer, sizeof(layer), "%s %ld ft AGL %s", cover,
+                 static_cast<long>(cloud["base"].as<long>()), cloud_type);
+      }
+      if (period.clouds[0] != '\0') {
+        strlcat(period.clouds, ", ", sizeof(period.clouds));
+      }
+      strlcat(period.clouds, layer, sizeof(period.clouds));
+    }
+    if (period.clouds[0] == '\0') {
+      strlcpy(period.clouds, "Not specified", sizeof(period.clouds));
+    }
+    if (!item["wshearHgt"].isNull()) {
+      snprintf(period.other, sizeof(period.other),
+               "Wind shear %ld ft %s/%d kt",
+               static_cast<long>(item["wshearHgt"].as<long>()),
+               item["wshearDir"].as<String>().c_str(),
+               item["wshearSpd"] | 0);
+    }
+    if (!item["notDecoded"].isNull() ||
+        item["icgTurb"].as<JsonArrayConst>().size() > 0 ||
+        item["temp"].as<JsonArrayConst>().size() > 0 ||
+        !item["vertVis"].isNull() || !item["timeBec"].isNull()) {
+      strlcat(period.other, period.other[0] ? "; see full TAF" : "See full TAF",
+              sizeof(period.other));
+    }
+  }
+  result.status = AirportWeatherStatus::kReady;
+  strlcpy(result.taf_station, station, sizeof(result.taf_station));
+}
+
+bool airportWeatherCancelled() {
+  xSemaphoreTake(s_airport_weather_mutex, portMAX_DELAY);
+  const bool cancelled = s_airport_weather_cancelled;
+  xSemaphoreGive(s_airport_weather_mutex);
+  return cancelled;
+}
+
+bool airportWeatherRequestBlocked() {
+  if (airportWeatherCancelled()) {
+    return true;
+  }
+  const uint32_t internal_free =
+      heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  const uint32_t internal_largest =
+      heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (internal_free >= 64000 && internal_largest >= 45000) {
+    return false;
+  }
+  snprintf(s_airport_weather_work->error, sizeof(s_airport_weather_work->error),
+           "Memory %u / %u bytes", internal_free, internal_largest);
+  PR_SERIAL.printf("metar: airport weather low internal heap (%u, largest %u)\n",
+                   internal_free, internal_largest);
+  return true;
+}
+
+struct NearbyTaf {
+  char ident[5];
+  double distance_km;
+};
+
+bool findNearbyTafsInBox(double min_lat, double min_lon, double max_lat,
+                         double max_lon, NearbyTaf* candidates, size_t& count) {
+  char bbox[96];
+  snprintf(bbox, sizeof(bbox), "%.4f,%.4f,%.4f,%.4f",
+           floor(min_lat * 10000.0) / 10000.0,
+           floor(min_lon * 10000.0) / 10000.0,
+           ceil(max_lat * 10000.0) / 10000.0,
+           ceil(max_lon * 10000.0) / 10000.0);
+  const String url = String("https://aviationweather.gov/api/data/taf?bbox=") +
+                     bbox + "&format=json";
+  JsonDocument filter;
+  filter[0]["icaoId"] = true;
+  filter[0]["lat"] = true;
+  filter[0]["lon"] = true;
+  JsonDocument doc;
+  int status = 0;
+  if (!requestJson(url, doc, &filter, &status, airportWeatherRequestBlocked)) {
+    if (status == HTTP_CODE_NO_CONTENT) {
+      return true;
+    }
+    if (s_airport_weather_work->error[0] == '\0') {
+      snprintf(s_airport_weather_work->error,
+               sizeof(s_airport_weather_work->error),
+               "Nearby TAF search failed (%d)", status);
+    }
+    return false;
+  }
+  const JsonArrayConst reports = doc.as<JsonArrayConst>();
+  if (reports.isNull() || reports.size() >= kTafBoxResultLimit) {
+    strlcpy(s_airport_weather_work->error, "Nearby TAF search incomplete",
+            sizeof(s_airport_weather_work->error));
+    return false;
+  }
+  for (JsonObjectConst report : reports) {
+    const char* ident = report["icaoId"] | "";
+    if (!validIdent(ident) ||
+        strcmp(ident, s_airport_weather_report.ident) == 0 ||
+        !report["lat"].is<double>() || !report["lon"].is<double>()) {
+      continue;
+    }
+    const double lat = report["lat"].as<double>();
+    const double lon = report["lon"].as<double>();
+    if (!std::isfinite(lat) || !std::isfinite(lon) ||
+        lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0) {
+      continue;
+    }
+    const double distance = distanceKm(s_airport_weather_report.latitude_deg,
+                                       s_airport_weather_report.longitude_deg,
+                                       lat, lon);
+    if (distance > kTafFallbackRadiusKm) {
+      continue;
+    }
+    bool duplicate = false;
+    for (size_t i = 0; i < count; ++i) {
+      if (strcmp(candidates[i].ident, ident) == 0) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (!duplicate) {
+      strlcpy(candidates[count].ident, ident, sizeof(candidates[count].ident));
+      candidates[count++].distance_km = distance;
+    }
+  }
+  return true;
+}
+
+void fetchNearbyTaf(AirportWeatherResult& result) {
+  const double lat = s_airport_weather_report.latitude_deg;
+  const double lon = s_airport_weather_report.longitude_deg;
+  if (!std::isfinite(lat) || !std::isfinite(lon) || lat < -90.0 ||
+      lat > 90.0 || lon < -180.0 || lon > 180.0) {
+    result.status = AirportWeatherStatus::kError;
+    strlcpy(result.error, "Airport location invalid", sizeof(result.error));
+    return;
+  }
+  void* memory = heap_caps_malloc(2 * kTafBoxResultLimit * sizeof(NearbyTaf),
+                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (memory == nullptr) {
+    result.status = AirportWeatherStatus::kError;
+    strlcpy(result.error, "Nearby TAF memory unavailable", sizeof(result.error));
+    return;
+  }
+  std::unique_ptr<NearbyTaf, decltype(&free)> candidates(
+      new (memory) NearbyTaf[2 * kTafBoxResultLimit], &free);
+  const double angular_radius = kTafFallbackRadiusKm / kEarthRadiusKm;
+  const double lat_delta = angular_radius * 180.0 / M_PI;
+  const double min_lat = std::max(-90.0, lat - lat_delta);
+  const double max_lat = std::min(90.0, lat + lat_delta);
+  const double lon_delta =
+      min_lat <= -90.0 || max_lat >= 90.0
+          ? 180.0
+          : asin(std::min(1.0, sin(angular_radius) / cos(toRadians(lat)))) *
+                180.0 / M_PI;
+  const double west = lon - lon_delta;
+  const double east = lon + lon_delta;
+  size_t count = 0;
+  bool found = false;
+  if (lon_delta >= 180.0) {
+    found = findNearbyTafsInBox(min_lat, -180.0, max_lat, 180.0,
+                                candidates.get(), count);
+  } else if (west < -180.0) {
+    found = findNearbyTafsInBox(min_lat, west + 360.0, max_lat, 180.0,
+                                candidates.get(), count) &&
+            findNearbyTafsInBox(min_lat, -180.0, max_lat, east,
+                                candidates.get(), count);
+  } else if (east > 180.0) {
+    found = findNearbyTafsInBox(min_lat, west, max_lat, 180.0,
+                                candidates.get(), count) &&
+            findNearbyTafsInBox(min_lat, -180.0, max_lat, east - 360.0,
+                                candidates.get(), count);
+  } else {
+    found = findNearbyTafsInBox(min_lat, west, max_lat, east,
+                                candidates.get(), count);
+  }
+  if (!found) {
+    result.status = AirportWeatherStatus::kError;
+    return;
+  }
+  std::sort(candidates.get(), candidates.get() + count,
+            [](const NearbyTaf& a, const NearbyTaf& b) {
+              return a.distance_km < b.distance_km ||
+                     (a.distance_km == b.distance_km &&
+                      strcmp(a.ident, b.ident) < 0);
+            });
+  for (size_t i = 0; i < count && !airportWeatherCancelled(); ++i) {
+    fetchTaf(result, candidates.get()[i].ident);
+    if (result.status == AirportWeatherStatus::kReady) {
+      result.taf_distance_miles =
+          static_cast<float>(candidates.get()[i].distance_km / 1.609344);
+      return;
+    }
+    if (result.status != AirportWeatherStatus::kUnavailable) {
+      return;
+    }
+  }
+}
+
+void processAirportWeather() {
+  AirportWeatherResult& work = *s_airport_weather_work;
+  work = kEmptyAirportWeather;
+  work.kind = s_airport_weather.kind;
+  strlcpy(work.ident, s_airport_weather_report.ident, sizeof(work.ident));
+  if (airportWeatherCancelled()) {
+    work.status = AirportWeatherStatus::kError;
+    strlcpy(work.error, "Request cancelled", sizeof(work.error));
+  } else if (work.kind == AirportWeatherKind::kForecast) {
+    const bool ok = s_airport_weather_report.has_location &&
+        services::weather::fetchForecastForLocation(
+            s_airport_weather_report.latitude_deg,
+            s_airport_weather_report.longitude_deg,
+            &work.forecast, airportWeatherRequestBlocked);
+    work.status =
+        ok ? AirportWeatherStatus::kReady : AirportWeatherStatus::kError;
+    if (!ok && work.error[0] == '\0') {
+      strlcpy(work.error,
+              s_airport_weather_report.has_location
+                  ? "Forecast request failed" : "Airport location unavailable",
+              sizeof(work.error));
+    }
+  } else {
+    fetchTaf(work, s_airport_weather_report.ident);
+    if (work.status == AirportWeatherStatus::kUnavailable &&
+        !s_airport_weather_report.has_location) {
+      work.status = AirportWeatherStatus::kError;
+      strlcpy(work.error, "Airport location unavailable", sizeof(work.error));
+    }
+    if (work.status == AirportWeatherStatus::kUnavailable &&
+        s_airport_weather_report.has_location && !airportWeatherCancelled()) {
+      fetchNearbyTaf(work);
+    }
+  }
+  xSemaphoreTake(s_airport_weather_mutex, portMAX_DELAY);
+  AirportWeatherCacheEntry& entry = s_airport_weather_cache[s_airport_weather_slot];
+  if (s_airport_weather_cancelled) {
+    entry.last_attempt_ms = s_airport_weather_previous_attempt_ms;
+    entry.attempted = s_airport_weather_previously_attempted;
+  } else {
+    *entry.result = work;
+  }
+  s_airport_weather.status = work.status;
+  xSemaphoreGive(s_airport_weather_mutex);
 }
 
 bool loadBaseCoordinates(const char* base, double* lat, double* lon) {
@@ -1295,36 +1695,52 @@ bool fetchSelectedReports() {
 void metarTask(void*) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    const bool refresh_succeeded = fetchSelectedReports();
-    const uint32_t stack_headroom =
-        static_cast<uint32_t>(uxTaskGetStackHighWaterMark(nullptr)) *
-        sizeof(StackType_t);
-    if (stack_headroom < kMinMetarTaskStackHeadroomBytes) {
-      PR_SERIAL.printf("metar: low fetch-task stack headroom (%u bytes)\n",
-                       stack_headroom);
-    }
-    bool notify_refresh = false;
     portENTER_CRITICAL(&s_refresh_mux);
-    if (s_refresh_after_pending && s_task != nullptr) {
-      s_refresh_after_pending = false;
-      s_pending = true;
-      s_last_attempt_ms = millis();
-      s_has_attempted_refresh = true;
-      s_refresh_completed_reports = 0;
-      s_refresh_total_reports =
-          static_cast<uint8_t>(s_configuration.count);
-      s_refresh_finished = false;
-      s_refresh_succeeded = false;
-      notify_refresh = true;
-    } else {
-      s_refresh_after_pending = false;
-      s_pending = false;
-      s_refresh_finished = true;
-      s_refresh_succeeded = refresh_succeeded;
-    }
+    const bool refresh_pending = s_pending;
     portEXIT_CRITICAL(&s_refresh_mux);
-    if (notify_refresh) {
-      xTaskNotifyGive(s_task);
+    if (refresh_pending) {
+      const bool refresh_succeeded = fetchSelectedReports();
+      const uint32_t stack_headroom =
+          static_cast<uint32_t>(uxTaskGetStackHighWaterMark(nullptr)) *
+          sizeof(StackType_t);
+      if (stack_headroom < kMinMetarTaskStackHeadroomBytes) {
+        PR_SERIAL.printf("metar: low fetch-task stack headroom (%u bytes)\n",
+                         stack_headroom);
+      }
+      bool notify_refresh = false;
+      portENTER_CRITICAL(&s_refresh_mux);
+      if (s_refresh_after_pending && s_task != nullptr) {
+        s_refresh_after_pending = false;
+        s_pending = true;
+        s_last_attempt_ms = millis();
+        s_has_attempted_refresh = true;
+        s_refresh_completed_reports = 0;
+        s_refresh_total_reports =
+            static_cast<uint8_t>(s_configuration.count);
+        s_refresh_finished = false;
+        s_refresh_succeeded = false;
+        notify_refresh = true;
+      } else {
+        s_refresh_after_pending = false;
+        s_pending = false;
+        s_refresh_finished = true;
+        s_refresh_succeeded = refresh_succeeded;
+      }
+      portEXIT_CRITICAL(&s_refresh_mux);
+      if (notify_refresh) {
+        xTaskNotifyGive(s_task);
+      }
+    }
+
+    bool weather_pending = false;
+    if (s_airport_weather_mutex != nullptr &&
+        xSemaphoreTake(s_airport_weather_mutex, portMAX_DELAY) == pdTRUE) {
+      weather_pending = s_airport_weather_requested;
+      s_airport_weather_requested = false;
+      xSemaphoreGive(s_airport_weather_mutex);
+    }
+    if (weather_pending) {
+      processAirportWeather();
     }
   }
 }
@@ -1373,6 +1789,9 @@ bool requestRefresh(bool force = false) {
 }  // namespace
 
 void init() {
+  if (s_airport_weather_mutex == nullptr) {
+    s_airport_weather_mutex = xSemaphoreCreateMutex();
+  }
   if (s_mutex == nullptr) {
     s_mutex = xSemaphoreCreateMutex();
     if (s_mutex == nullptr) {
@@ -1429,10 +1848,243 @@ void init() {
   }
 }
 
+int findAirportWeatherCache(AirportWeatherKind kind, const char* ident) {
+  for (size_t i = 0; i < kMaxSelectedAirports * 2; ++i) {
+    const AirportWeatherResult* result = s_airport_weather_cache[i].result;
+    if (result != nullptr && result->kind == kind &&
+        strcmp(result->ident, ident) == 0) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+bool cachedTafExpired(const AirportWeatherResult& result) {
+  const time_t now = time(nullptr);
+  return result.kind == AirportWeatherKind::kTaf &&
+         result.status == AirportWeatherStatus::kReady &&
+         result.valid_to != 0 && now >= 1577836800 &&
+         static_cast<uint64_t>(now) >= result.valid_to;
+}
+
+bool startAirportWeatherRequest(AirportWeatherKind kind, const Report& report,
+                                bool force) {
+  if (s_airport_weather_mutex == nullptr || s_task == nullptr ||
+      !validIdent(report.ident) ||
+      xSemaphoreTake(s_airport_weather_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+    return false;
+  }
+  int slot = findAirportWeatherCache(kind, report.ident);
+  const unsigned long now = millis();
+  if (slot >= 0 && !force) {
+    AirportWeatherCacheEntry& entry = s_airport_weather_cache[slot];
+    entry.last_used_ms = now;
+    if (report.has_location) {
+      entry.latitude_deg = report.latitude_deg;
+      entry.longitude_deg = report.longitude_deg;
+      entry.has_location = true;
+    }
+    if (entry.attempted &&
+        static_cast<unsigned long>(now - entry.last_attempt_ms) <
+            kAirportWeatherRefreshMs &&
+        !cachedTafExpired(*entry.result) &&
+        (entry.result->status == AirportWeatherStatus::kReady ||
+         entry.result->status == AirportWeatherStatus::kUnavailable)) {
+      xSemaphoreGive(s_airport_weather_mutex);
+      return true;
+    }
+  }
+  if (s_airport_weather.status == AirportWeatherStatus::kPending) {
+    xSemaphoreGive(s_airport_weather_mutex);
+    return false;
+  }
+  if (s_airport_weather_work == nullptr) {
+    void* memory = heap_caps_malloc(sizeof(AirportWeatherResult),
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (memory == nullptr) {
+      xSemaphoreGive(s_airport_weather_mutex);
+      PR_SERIAL.println("metar: airport weather work buffer allocation failed");
+      return false;
+    }
+    s_airport_weather_work = new (memory) AirportWeatherResult();
+  }
+  if (slot < 0) {
+    unsigned long oldest_age = 0;
+    for (size_t i = 0; i < kMaxSelectedAirports * 2; ++i) {
+      AirportWeatherCacheEntry& candidate = s_airport_weather_cache[i];
+      if (candidate.result == nullptr) {
+        slot = static_cast<int>(i);
+        break;
+      }
+      const unsigned long age = now - candidate.last_used_ms;
+      if (slot < 0 || age > oldest_age) {
+        slot = static_cast<int>(i);
+        oldest_age = age;
+      }
+    }
+    AirportWeatherCacheEntry& entry = s_airport_weather_cache[slot];
+    if (entry.result == nullptr) {
+      void* memory = heap_caps_malloc(sizeof(AirportWeatherResult),
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+      if (memory == nullptr) {
+        xSemaphoreGive(s_airport_weather_mutex);
+        PR_SERIAL.println("metar: airport weather cache allocation failed");
+        return false;
+      }
+      entry.result = new (memory) AirportWeatherResult();
+    } else {
+      *entry.result = kEmptyAirportWeather;
+    }
+    entry.result->kind = kind;
+    strlcpy(entry.result->ident, report.ident, sizeof(entry.result->ident));
+    entry.has_location = false;
+    entry.attempted = false;
+    entry.last_attempt_ms = 0;
+  }
+  AirportWeatherCacheEntry& entry = s_airport_weather_cache[slot];
+  if (report.has_location) {
+    entry.latitude_deg = report.latitude_deg;
+    entry.longitude_deg = report.longitude_deg;
+    entry.has_location = true;
+  }
+  entry.last_used_ms = now;
+  s_airport_weather_previous_attempt_ms = entry.last_attempt_ms;
+  s_airport_weather_previously_attempted = entry.attempted;
+  entry.last_attempt_ms = now;
+  entry.attempted = true;
+  s_airport_weather_slot = slot;
+  s_airport_weather_report = report;
+  if (!s_airport_weather_report.has_location && entry.has_location) {
+    s_airport_weather_report.latitude_deg = entry.latitude_deg;
+    s_airport_weather_report.longitude_deg = entry.longitude_deg;
+    s_airport_weather_report.has_location = true;
+  }
+  s_airport_weather_cancelled = false;
+  s_airport_weather = AirportWeatherRequest{};
+  s_airport_weather.kind = kind;
+  s_airport_weather.status = AirportWeatherStatus::kPending;
+  strlcpy(s_airport_weather.ident, report.ident,
+          sizeof(s_airport_weather.ident));
+  s_airport_weather_requested = true;
+  xSemaphoreGive(s_airport_weather_mutex);
+  xTaskNotifyGive(s_task);
+  return true;
+}
+
+bool requestAirportWeather(AirportWeatherKind kind, const Report& report) {
+  return startAirportWeatherRequest(kind, report, false);
+}
+
+void cancelAirportWeather() {
+  if (s_airport_weather_mutex == nullptr) {
+    return;
+  }
+  if (xSemaphoreTake(s_airport_weather_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    s_airport_weather_cancelled = true;
+    xSemaphoreGive(s_airport_weather_mutex);
+  }
+}
+
+void cancelAirportWeather(AirportWeatherKind kind, const char* ident) {
+  if (ident == nullptr || s_airport_weather_mutex == nullptr) {
+    return;
+  }
+  if (xSemaphoreTake(s_airport_weather_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    if (s_airport_weather.status == AirportWeatherStatus::kPending &&
+        s_airport_weather.kind == kind &&
+        strcmp(s_airport_weather.ident, ident) == 0) {
+      s_airport_weather_cancelled = true;
+    }
+    xSemaphoreGive(s_airport_weather_mutex);
+  }
+}
+
+bool copyAirportWeather(AirportWeatherKind kind, const char* ident,
+                        AirportWeatherResult* out) {
+  if (out == nullptr || ident == nullptr || s_airport_weather_mutex == nullptr ||
+      xSemaphoreTake(s_airport_weather_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+    return false;
+  }
+  const int slot = findAirportWeatherCache(kind, ident);
+  if (s_airport_weather.status == AirportWeatherStatus::kPending &&
+      s_airport_weather.kind == kind &&
+      strcmp(s_airport_weather.ident, ident) == 0) {
+    *out = kEmptyAirportWeather;
+    out->kind = s_airport_weather.kind;
+    out->status = s_airport_weather.status;
+    strlcpy(out->ident, s_airport_weather.ident, sizeof(out->ident));
+  } else if (slot >= 0) {
+    *out = *s_airport_weather_cache[slot].result;
+  } else {
+    xSemaphoreGive(s_airport_weather_mutex);
+    return false;
+  }
+  xSemaphoreGive(s_airport_weather_mutex);
+  return true;
+}
+
+void pollAirportWeather() {
+  static unsigned long last_scan_ms = 0;
+  const unsigned long now = millis();
+  if (s_airport_weather_mutex == nullptr ||
+      static_cast<unsigned long>(now - last_scan_ms) < 5000UL) {
+    return;
+  }
+  last_scan_ms = now;
+  char selected[kMaxSelectedAirports][5] = {};
+  const size_t count = selectedAirportCount();
+  for (size_t i = 0; i < count; ++i) {
+    selectedAirport(i, selected[i], sizeof(selected[i]));
+  }
+  if (xSemaphoreTake(s_airport_weather_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+    return;
+  }
+  if (s_airport_weather.status == AirportWeatherStatus::kPending) {
+    xSemaphoreGive(s_airport_weather_mutex);
+    return;
+  }
+  Report report;
+  AirportWeatherKind kind = AirportWeatherKind::kForecast;
+  size_t selected_index = 0;
+  bool due = false;
+  for (size_t i = 0; i < kMaxSelectedAirports * 2 && !due; ++i) {
+    const AirportWeatherCacheEntry& entry = s_airport_weather_cache[i];
+    if (entry.result == nullptr ||
+        (!cachedTafExpired(*entry.result) && entry.attempted &&
+         static_cast<unsigned long>(now - entry.last_attempt_ms) <
+             kAirportWeatherRefreshMs)) {
+      continue;
+    }
+    for (size_t j = 0; j < count; ++j) {
+      if (strcmp(entry.result->ident, selected[j]) == 0) {
+        strlcpy(report.ident, entry.result->ident, sizeof(report.ident));
+        report.latitude_deg = entry.latitude_deg;
+        report.longitude_deg = entry.longitude_deg;
+        report.has_location = entry.has_location;
+        kind = entry.result->kind;
+        selected_index = j;
+        due = true;
+        break;
+      }
+    }
+  }
+  xSemaphoreGive(s_airport_weather_mutex);
+  if (!due) {
+    return;
+  }
+  Report latest;
+  if (copyReport(selected_index, &latest) && latest.has_location &&
+      strcmp(latest.ident, report.ident) == 0) {
+    report = latest;
+  }
+  startAirportWeatherRequest(kind, report, true);
+}
+
 void poll() {
   if (s_configuration.count == 0 || WiFi.status() != WL_CONNECTED) {
     return;
   }
+  pollAirportWeather();
   const unsigned long now = millis();
   const bool refresh_due =
       s_last_refresh_ms == 0

@@ -57,5 +57,8 @@ void saveTemperatureUnitFromPortal(const char* unit_value);
 
 bool hasForecast();
 const ForecastData& forecast();
+bool fetchForecastForLocation(double latitude, double longitude,
+                              ForecastData* out_forecast,
+                              bool (*cancelled)() = nullptr);
 
 }  // namespace services::weather

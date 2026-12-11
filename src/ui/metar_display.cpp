@@ -1,6 +1,7 @@
 #include "ui/metar_display.h"
 
 #include <Arduino.h>
+#include <esp_heap_caps.h>
 
 #include <algorithm>
 #include <cctype>
@@ -9,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <new>
 
 #include "config.h"
 #include "data/large_airports.h"
@@ -28,6 +30,12 @@ constexpr int kCenter = config::kDisplayWidth / 2;
 constexpr int kRoundRadius = (config::kDisplayWidth / 2) - 8;
 constexpr int kTouchTop = 402;
 constexpr int kTouchBottom = config::kDisplayHeight - 8;
+constexpr int kWeatherButtonX = 42;
+constexpr int kWeatherButtonY = 240;
+constexpr int kWeatherButtonRadius = 31;
+constexpr int kWeatherTouchExtent = 40;
+constexpr int kWeatherFieldWidth =
+    2 * (kCenter - kWeatherButtonX - kWeatherButtonRadius - 4);
 constexpr unsigned long kClockRefreshMs = 30000;
 constexpr uint32_t kStaleAfterSeconds = 15UL * 60UL;
 constexpr float kPi = 3.14159265358979323846f;
@@ -40,6 +48,16 @@ bool s_temporary_radar_active = false;
 size_t s_airport_index = 0;
 unsigned long s_phase_started_ms = 0;
 unsigned long s_last_clock_draw_ms = 0;
+enum class DetailPage { kNone, kForecast, kTaf };
+DetailPage s_detail_page = DetailPage::kNone;
+unsigned long s_detail_opened_ms = 0;
+unsigned long s_last_weather_check_ms = 0;
+size_t s_taf_period_index = 0;
+services::metar::AirportWeatherResult* s_airport_weather_buffer = nullptr;
+services::metar::AirportWeatherStatus s_last_weather_status =
+    services::metar::AirportWeatherStatus::kIdle;
+bool s_weather_request_failed = false;
+char s_detail_ident[5] = "";
 
 float toRadians(float degrees) {
   return degrees * (kPi / 180.0f);
@@ -320,7 +338,7 @@ void drawCategoryBanner(const char* ident, const char* category, int y,
 }
 
 void drawWrapped(const char* text, int y, float size, uint16_t foreground,
-                 size_t max_chars, size_t max_lines) {
+                 size_t max_chars, size_t max_lines, int line_spacing = 24) {
   if (text == nullptr || text[0] == '\0') {
     return;
   }
@@ -349,16 +367,15 @@ void drawWrapped(const char* text, int y, float size, uint16_t foreground,
     const size_t copied = std::min(take, sizeof(line) - 1);
     memcpy(line, cursor, copied);
     line[copied] = '\0';
-    drawCentered(line, y + static_cast<int>(lines) * 24, size, foreground);
+    const char* next = cursor + take;
+    while (*next == ' ') ++next;
+    if (lines + 1 == max_lines && *next != '\0') {
+      strlcat(line, "...", sizeof(line));
+    }
+    drawCentered(line, y + static_cast<int>(lines) * line_spacing, size,
+                 foreground);
     cursor += take;
     ++lines;
-  }
-  if (*cursor != '\0' && lines > 0) {
-    const int last_y = y + static_cast<int>(lines - 1) * 13;
-    tft.setTextDatum(textdatum_t::middle_center);
-    tft.setTextColor(foreground, TFT_BLACK);
-    tft.setTextSize(size);
-    tft.drawString("...", kCenter, last_y + 10);
   }
 }
 
@@ -476,11 +493,17 @@ bool runwayList(const services::metar::Report& report, char* result,
 
 void drawField(const char* label, const char* value, int y,
                uint16_t value_color) {
+  const int width = y >= kWeatherButtonY - kWeatherTouchExtent &&
+                            y <= kWeatherButtonY + kWeatherTouchExtent
+                        ? kWeatherFieldWidth
+                        : -1;
   drawLabeledValue(label, value, y, 1.6f, color(155, 180, 195),
-                   value_color);
+                   value_color, width);
 }
 
 void resetForMode(radar::DisplayMode mode) {
+  services::metar::cancelAirportWeather();
+  s_detail_page = DetailPage::kNone;
   if (s_temporary_radar_active) {
     services::location::clearDisplayOverride();
   }
@@ -500,6 +523,139 @@ void ensureModeState(radar::DisplayMode mode) {
   }
 }
 
+services::metar::AirportWeatherKind detailWeatherKind() {
+  return s_detail_page == DetailPage::kTaf
+             ? services::metar::AirportWeatherKind::kTaf
+             : services::metar::AirportWeatherKind::kForecast;
+}
+
+void drawAirportWeather() {
+  using services::metar::AirportWeatherStatus;
+  if (s_weather_request_failed) {
+    char heading[40];
+    snprintf(heading, sizeof(heading), "%s %s", s_detail_ident,
+             s_detail_page == DetailPage::kTaf ? "TAF" : "FORECAST");
+    drawCentered(heading, 55, 2.0f, color(120, 220, 255));
+    drawCentered("Weather request unavailable", 205, 1.2f,
+                 color(255, 150, 100));
+    drawCentered("Try again shortly", 235, 1.0f, color(210, 215, 220));
+    drawCentered("BACK", 425, 1.1f, color(125, 165, 185), 70, 240);
+    return;
+  }
+  auto& s_airport_weather = *s_airport_weather_buffer;
+  if (!services::metar::copyAirportWeather(detailWeatherKind(), s_detail_ident,
+                                           &s_airport_weather)) {
+    drawCentered("Weather state unavailable", 210, 1.2f, color(255, 170, 100));
+    drawCentered("BACK", 425, 1.1f, color(125, 165, 185), 70, 240);
+    return;
+  }
+  s_last_weather_status = s_airport_weather.status;
+  char heading[40];
+  snprintf(heading, sizeof(heading), "%s %s", s_airport_weather.ident,
+           s_detail_page == DetailPage::kTaf ? "TAF" : "FORECAST");
+  drawCentered(heading, 57, 1.8f, color(120, 220, 255));
+  if (s_airport_weather.status == AirportWeatherStatus::kPending) {
+    drawCentered("Loading weather...", 220, 1.3f, color(220, 225, 230));
+  } else if (s_airport_weather.status == AirportWeatherStatus::kUnavailable) {
+    drawCentered("No current TAF within 25 mi", 210, 1.2f,
+                 color(255, 190, 100));
+  } else if (s_airport_weather.status != AirportWeatherStatus::kReady) {
+    drawCentered(s_airport_weather.error[0] ? s_airport_weather.error
+                                           : "Weather request failed",
+                 205, 1.3f, color(255, 150, 100));
+    drawCentered(strncmp(s_airport_weather.error, "Memory ", 7) == 0
+                     ? "Internal free / largest block"
+                     : "Check Wi-Fi and station data", 235, 1.0f,
+                 color(210, 215, 220));
+  } else if (s_detail_page == DetailPage::kForecast) {
+    const auto& forecast = s_airport_weather.forecast;
+    for (int i = 0; i < services::weather::kForecastDays; ++i) {
+      const auto& day = forecast.days[i];
+      char line[80];
+      if (!day.valid) {
+        snprintf(line, sizeof(line), "Day %d: unavailable", i + 1);
+        drawCentered(line, 145 + i * 85, 1.75f, color(225, 230, 235));
+      } else {
+        const char* date_label = i == 0 ? "Today" : i == 1 ? "Tomorrow" : "Day 3";
+        const char* conditions = "Cloudy";
+        switch (day.weather_code) {
+          case 1000: conditions = "Clear"; break;
+          case 1100: conditions = "Mostly clear"; break;
+          case 1101: conditions = "Partly cloudy"; break;
+          case 2000: conditions = "Fog"; break;
+          case 4000: conditions = "Drizzle"; break;
+          case 4001: case 4200: case 4201: conditions = "Rain"; break;
+          case 5000: case 5100: case 5101: conditions = "Snow"; break;
+          case 6000: case 6001: conditions = "Freezing rain"; break;
+          case 8000: conditions = "Thunderstorms"; break;
+        }
+        snprintf(line, sizeof(line), "%s  %.0f/%.0f %c",
+                 date_label, static_cast<double>(day.temp_max),
+                 static_cast<double>(day.temp_min),
+                 forecast.unit == services::weather::TemperatureUnit::kCelsius
+                     ? 'C' : 'F');
+        drawCentered(line, 125 + i * 85, 1.85f, color(225, 230, 235));
+        if (day.precip_probability >= 0) {
+          snprintf(line, sizeof(line), "%s  Precip %d%%",
+                   conditions, day.precip_probability);
+        } else {
+          snprintf(line, sizeof(line), "%s  Precip --", conditions);
+        }
+        drawCentered(line, 158 + i * 85, 1.6f, color(185, 210, 225));
+      }
+    }
+    drawCentered("Source: Open-Meteo", 380, 1.35f, color(185, 205, 215));
+  } else if (s_airport_weather.period_count > 0) {
+    s_taf_period_index %= s_airport_weather.period_count;
+    const auto& period = s_airport_weather.periods[s_taf_period_index];
+    char line[144];
+    if (strcmp(s_airport_weather.ident, s_airport_weather.taf_station) == 0) {
+      snprintf(line, sizeof(line), "TAF station: %s", s_airport_weather.taf_station);
+    } else {
+      snprintf(line, sizeof(line), "TAF: %s (%.1f mi)",
+               s_airport_weather.taf_station,
+               static_cast<double>(s_airport_weather.taf_distance_miles));
+    }
+    drawCentered(line, 90, 1.55f, color(255, 205, 120));
+    struct tm from {};
+    struct tm to {};
+    const time_t from_time = static_cast<time_t>(period.from);
+    const time_t to_time = static_cast<time_t>(period.to);
+    gmtime_r(&from_time, &from);
+    gmtime_r(&to_time, &to);
+    const char* change = period.change;
+    if (strcmp(change, "BASE") == 0) change = "Initial";
+    else if (strcmp(change, "FM") == 0) change = "From";
+    else if (strcmp(change, "TEMPO") == 0) change = "Temporary";
+    else if (strcmp(change, "BECMG") == 0) change = "Becoming";
+    snprintf(line, sizeof(line), "%s  %u/%u%s", change,
+             static_cast<unsigned>(s_taf_period_index + 1),
+             static_cast<unsigned>(s_airport_weather.period_count),
+             s_airport_weather.truncated ? " (more omitted)" : "");
+    drawCentered(line, 118, 1.55f, color(185, 205, 215));
+    snprintf(line, sizeof(line), "%02d %02d:%02d - %02d %02d:%02d UTC",
+             from.tm_mday, from.tm_hour, from.tm_min,
+             to.tm_mday, to.tm_hour, to.tm_min);
+    drawCentered(line, 146, 1.6f, color(225, 230, 235));
+    drawLabeledValue("WIND", period.wind, 174, 1.65f,
+                     color(185, 205, 215), TFT_WHITE);
+    drawLabeledValue("VIS", period.visibility, 202, 1.65f,
+                     color(185, 205, 215), TFT_WHITE);
+    snprintf(line, sizeof(line), "WX: %s", period.weather);
+    drawWrapped(line, 231, 1.65f, TFT_WHITE, 34, 2, 29);
+    snprintf(line, sizeof(line), "CLOUDS: %s", period.clouds);
+    drawWrapped(line, 289, 1.65f, TFT_WHITE, 34, 2, 29);
+    if (period.other[0] != '\0') {
+      drawWrapped(period.other, 347, 1.5f, color(255, 190, 100), 34, 2, 29);
+    }
+    drawCentered("Summary - check official TAF", 402, 1.2f,
+                 color(255, 190, 100));
+    drawCentered("PREV", 425, 1.35f, color(155, 195, 215), 75, 145);
+    drawCentered("NEXT", 425, 1.35f, color(155, 195, 215), 75, 335);
+  }
+  drawCentered("BACK", 425, 1.35f, color(155, 195, 215), 70, 240);
+}
+
 }  // namespace
 
 bool metarDisplayShouldRender() {
@@ -517,6 +673,11 @@ void metarDisplayDraw() {
   ensureModeState(mode);
   displayFontEnsureLoaded(tft);
   tft.fillScreen(TFT_BLACK);
+
+  if (s_detail_page != DetailPage::kNone) {
+    drawAirportWeather();
+    return;
+  }
 
   const size_t airport_count = services::metar::selectedAirportCount();
   bool radar_available = false;
@@ -694,6 +855,19 @@ void metarDisplayDraw() {
     }
   }
 
+  if (airport_count > 0) {
+    const int right_x = config::kDisplayWidth - kWeatherButtonX;
+    for (int radius = kWeatherButtonRadius - 1;
+         radius <= kWeatherButtonRadius; ++radius) {
+      tft.drawCircle(kWeatherButtonX, kWeatherButtonY, radius,
+                     color(155, 195, 215));
+      tft.drawCircle(right_x, kWeatherButtonY, radius, color(155, 195, 215));
+    }
+    drawCentered("WX", kWeatherButtonY, 1.5f, color(125, 210, 240),
+                 2 * (kWeatherButtonRadius - 3), kWeatherButtonX);
+    drawCentered("TAF", kWeatherButtonY, 1.4f, color(125, 210, 240),
+                 2 * (kWeatherButtonRadius - 3), right_x);
+  }
   const uint16_t hint = color(125, 165, 185);
   drawCentered(s_paused ? "PLAY" : "PAUSE", 413, 1.25f, hint, 75, 145);
   drawCentered("NEXT", 413, 1.25f, hint, 65, 205);
@@ -712,6 +886,24 @@ bool metarDisplayTick() {
     return false;
   }
   const unsigned long now = millis();
+  if (s_detail_page != DetailPage::kNone) {
+    if (now - s_detail_opened_ms >= 30000UL) {
+      services::metar::cancelAirportWeather(detailWeatherKind(), s_detail_ident);
+      s_detail_page = DetailPage::kNone;
+      s_phase_started_ms = now;
+      return true;
+    }
+    if (!s_weather_request_failed && now - s_last_weather_check_ms >= 250UL) {
+      s_last_weather_check_ms = now;
+      auto& s_airport_weather = *s_airport_weather_buffer;
+      if (services::metar::copyAirportWeather(detailWeatherKind(), s_detail_ident,
+                                              &s_airport_weather) &&
+          s_airport_weather.status != s_last_weather_status) {
+        return true;
+      }
+    }
+    return false;
+  }
   if (s_temporary_radar_active) {
     if (now - s_phase_started_ms >=
         static_cast<unsigned long>(services::metar::radarDwellSeconds()) *
@@ -743,6 +935,9 @@ bool metarDisplayTick() {
         s_airport_index = (s_airport_index + 1) % count;
       }
       s_show_radar = (mode == radar::DisplayMode::kRadarMetar);
+      if (s_show_radar) {
+        services::metar::cancelAirportWeather();
+      }
       s_phase_started_ms = now;
       s_last_clock_draw_ms = 0;
       return true;
@@ -764,6 +959,54 @@ MetarTouchAction metarDisplayHandleTouch(int x, int y) {
   }
   if (s_show_radar) {
     return MetarTouchAction::kIgnored;
+  }
+  if (s_detail_page != DetailPage::kNone) {
+    if (!s_weather_request_failed && s_detail_page == DetailPage::kTaf && y >= 390 &&
+        s_airport_weather_buffer->status == services::metar::AirportWeatherStatus::kReady &&
+        s_airport_weather_buffer->period_count > 0 && (x < 190 || x > 290)) {
+      const size_t count = s_airport_weather_buffer->period_count;
+      if (x < 190) {
+        s_taf_period_index = (s_taf_period_index + count - 1) % count;
+      } else {
+        s_taf_period_index = (s_taf_period_index + 1) % count;
+      }
+      s_detail_opened_ms = millis();
+      return MetarTouchAction::kHandled;
+    }
+    services::metar::cancelAirportWeather(detailWeatherKind(), s_detail_ident);
+    s_detail_page = DetailPage::kNone;
+    s_phase_started_ms = millis();
+    return MetarTouchAction::kHandled;
+  }
+  if (y >= kWeatherButtonY - kWeatherTouchExtent &&
+      y <= kWeatherButtonY + kWeatherTouchExtent &&
+      (x <= kWeatherButtonX + kWeatherTouchExtent ||
+       x >= config::kDisplayWidth - kWeatherButtonX - kWeatherTouchExtent) &&
+      services::metar::selectedAirportCount() > 0) {
+    services::metar::Report report;
+    services::metar::copyReport(s_airport_index, &report);
+    services::metar::selectedAirport(s_airport_index, report.ident,
+                                     sizeof(report.ident));
+    strlcpy(s_detail_ident, report.ident, sizeof(s_detail_ident));
+    s_detail_page = x <= kWeatherButtonX + kWeatherTouchExtent
+                        ? DetailPage::kForecast : DetailPage::kTaf;
+    const auto kind = detailWeatherKind();
+    if (s_airport_weather_buffer == nullptr) {
+      void* memory = heap_caps_malloc(sizeof(services::metar::AirportWeatherResult),
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+      if (memory != nullptr) {
+        s_airport_weather_buffer =
+            new (memory) services::metar::AirportWeatherResult();
+      }
+    }
+    s_weather_request_failed = s_airport_weather_buffer == nullptr ||
+        !services::metar::requestAirportWeather(kind, report);
+    s_taf_period_index = 0;
+    s_last_weather_status = s_weather_request_failed
+                                ? services::metar::AirportWeatherStatus::kError
+                                : services::metar::AirportWeatherStatus::kPending;
+    s_detail_opened_ms = millis();
+    return MetarTouchAction::kHandled;
   }
   if (y < kTouchTop || y > kTouchBottom || x < 90 ||
       x > config::kDisplayWidth - 90) {
@@ -801,6 +1044,7 @@ MetarTouchAction metarDisplayHandleTouch(int x, int y) {
       return MetarTouchAction::kHandled;
     }
     s_show_radar = true;
+    services::metar::cancelAirportWeather();
     s_temporary_radar_active = true;
     s_phase_started_ms = millis();
     s_last_clock_draw_ms = 0;
