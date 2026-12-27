@@ -34,6 +34,16 @@ Weather requests may show a memory warning when internal heap is fragmented; try
 
 ## Changelog
 
+### v2026-12.27.1 - 2026-12-27
+
+**Nearby airports and runways**
+
+- Show nearby U.S. airports and runways using FAA data, fetching only the selected area and caching it across restarts
+- Add `/radar` filters for private airports, heliports, seaplane bases, and airports with only non-hard runways, including grass, dirt, and gravel
+- Hide unassociated runways and airports with unconfirmed surface classification; keep identified airports eligible when only access is unknown
+- Use smaller green airport labels, avoid overlap with runways and other labels, and suppress duplicate center-location labels
+- Retry failed airport lookups after 15, 30, then 60 seconds; retain cached data on lookup failures
+
 ### v2026-12.26.1 - 2026-12-26
 
 **Clock and display**
@@ -455,8 +465,10 @@ Preset, miles/km choice, runway overlay, and ground-aircraft visibility persist 
 
 ### Runways
 
-- Major airports from OurAirports (`large_airport`); all open runway strips in range (helipads excluded)
-- Teal runway lines with one ICAO label per airport (e.g. `KJFK`); toggle in the Wi‑Fi setup portal
+- For the saved radar center, the runway overlay requests U.S. airport and runway data from FAA Aeronautical Information Services. Runways are linked using the FAA airport identifier. Temporary METAR-centered radar views use the bundled U.S. major-airport overlay instead.
+- Nearby FAA results are stored in the persistent data partition. A previously fetched area is reused after reboot; increasing the range requests only the additional area and runways for newly found airports. Existing OpenStreetMap caches are preserved but not used by the FAA lookup. Failed lookups retry after 15, 30, then 60 seconds, and `/radar` shows their status. The lookup sends the configured radar coordinates to the FAA's ArcGIS service.
+- `/radar` can include private airports, heliports, seaplane bases, and airports with only non-hard runways (including grass, dirt, and gravel); each is excluded by default. Unidentified airports with unknown access, airports with unconfirmed runway surfaces, and unassociated runways are hidden. Identified airports remain eligible when only access is unknown, and military airports are not excluded solely for being military.
+- Teal runway lines and smaller green airport identifiers (including local identifiers such as `1G0`) are shown where the source provides them. Labels avoid runway lines, the center-location label, and one another when space permits; some may be omitted in dense areas. Airport and runway data can be incomplete or out of date and is not for navigation.
 - Update the embedded list: `python3 scripts/build_large_airports.py`
 
 ### Aircraft

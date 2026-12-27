@@ -1,14 +1,16 @@
 #include "ui/runway_overlay.h"
+#include "ui/airport_label_layout.h"
 
 #include <lgfx/v1/lgfx_fonts.hpp>
 
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 
 #include "data/large_airports.h"
 #include "hardware/display_font.h"
+#include "services/nearby_airports.h"
 #include "services/radar_location.h"
-#include "services/runway_cache.h"
 #include "ui/radar_range.h"
 #include "ui/radar_theme.h"
 
@@ -17,6 +19,13 @@ namespace {
 
 constexpr float kKmPerDeg = 111.0f;
 constexpr size_t kMaxAirportLabels = 32;
+constexpr size_t kMaxPlacedLabels = 128;
+constexpr size_t kMaxRunwaySegments = 512;
+LabelRect s_placed_labels[kMaxPlacedLabels];
+size_t s_placed_label_count = 0;
+LabelSegment s_runway_segments[kMaxRunwaySegments];
+size_t s_runway_segment_count = 0;
+bool s_runway_segments_overflow = false;
 
 bool s_in_range[data::large_airports::kAirportCount];
 bool s_label_pending[data::large_airports::kAirportCount];
@@ -24,7 +33,7 @@ bool s_label_pending[data::large_airports::kAirportCount];
 bool s_runway_label_ready = false;
 bool s_runway_label_use_vlw = false;
 float s_runway_label_vlw_size = 0.38f;
-const lgfx::GFXfont* s_runway_label_gfx = &fonts::FreeSansBold12pt7b;
+const lgfx::GFXfont* s_runway_label_gfx = &fonts::FreeSans9pt7b;
 
 int measureVlwHeight(lgfx::LGFXBase& gfx, float size) {
   gfx.setTextSize(size);
@@ -55,7 +64,7 @@ void initRunwayLabelStyle(lgfx::LGFXBase& gfx) {
     s_runway_label_use_vlw = true;
     s_runway_label_vlw_size = findVlwSizeForHeight(gfx, target);
   } else {
-    s_runway_label_gfx = &fonts::FreeSansBold12pt7b;
+    s_runway_label_gfx = &fonts::FreeSans9pt7b;
     s_runway_label_use_vlw = false;
   }
   s_runway_label_ready = true;
@@ -103,6 +112,14 @@ int distSqFromCenter(int x, int y) {
   return dx * dx + dy * dy;
 }
 
+void rememberRunway(int x0, int y0, int x1, int y1, void*) {
+  if (s_runway_segment_count == kMaxRunwaySegments) {
+    s_runway_segments_overflow = true;
+    return;
+  }
+  s_runway_segments[s_runway_segment_count++] = {x0, y0, x1, y1};
+}
+
 void clipPointToOuterRing(int x0, int y0, int* x1, int* y1) {
   const int max_r = radar::kGridOuterRadius;
   const int max_r_sq = max_r * max_r;
@@ -140,55 +157,35 @@ bool segmentIntersectsDisc(int x0, int y0, int x1, int y1) {
     return true;
   }
 
-  const int dx = x1 - x0;
-  const int dy = y1 - y0;
-  const int fx = x0 - cx;
-  const int fy = y0 - cy;
-  const int a = dx * dx + dy * dy;
+  const double dx = static_cast<double>(x1) - x0;
+  const double dy = static_cast<double>(y1) - y0;
+  const double fx = static_cast<double>(x0) - cx;
+  const double fy = static_cast<double>(y0) - cy;
+  const double a = dx * dx + dy * dy;
   if (a == 0) {
     return false;
   }
-  const int b = 2 * (fx * dx + fy * dy);
-  const int c = fx * fx + fy * fy - r_sq;
-  int disc = b * b - 4 * a * c;
+  const double b = 2 * (fx * dx + fy * dy);
+  const double c = fx * fx + fy * fy - r_sq;
+  const double disc = b * b - 4 * a * c;
   if (disc < 0) {
     return false;
   }
-  disc = static_cast<int>(sqrtf(static_cast<float>(disc)));
-  const float inv2a = 1.0f / (2.0f * static_cast<float>(a));
-  const float t0 = (-static_cast<float>(b) - disc) * inv2a;
-  const float t1 = (-static_cast<float>(b) + disc) * inv2a;
+  const double root = sqrt(disc);
+  const double inv2a = 1.0 / (2.0 * a);
+  const double t0 = (-b - root) * inv2a;
+  const double t1 = (-b + root) * inv2a;
   return (t0 >= 0.0f && t0 <= 1.0f) || (t1 >= 0.0f && t1 <= 1.0f);
 }
 
-void drawBoldRunwayLabel(lgfx::LGFXBase& gfx, const char* ident, int mx, int my) {
-  const int tw = gfx.textWidth(ident);
-  const int th = gfx.fontHeight();
-  constexpr int kPadX = 2;
-  constexpr int kPadY = 1;
-
-  gfx.setTextDatum(textdatum_t::bottom_center);
-  const int left = mx - tw / 2 - kPadX;
-  const int top = my - th - kPadY;
-  gfx.fillRect(left, top, tw + kPadX * 2, th + kPadY, radar::kColorBackground);
-  gfx.setTextColor(radar::kColorRunwayLabel, radar::kColorBackground);
-  gfx.drawString(ident, mx - 1, my);
-  gfx.drawString(ident, mx + 1, my);
-  gfx.drawString(ident, mx, my);
-}
-
-bool drawRunwayLine(lgfx::LGFXBase& gfx, const data::large_airports::Runway& rw) {
-  const float le_lat = e7ToDeg(rw.le_lat_e7);
-  const float le_lon = e7ToDeg(rw.le_lon_e7);
-  const float he_lat = e7ToDeg(rw.he_lat_e7);
-  const float he_lon = e7ToDeg(rw.he_lon_e7);
-
+bool drawRunwayLine(lgfx::LGFXBase& gfx, int32_t lat_a, int32_t lon_a,
+                    int32_t lat_b, int32_t lon_b) {
   int x0 = 0;
   int y0 = 0;
   int x1 = 0;
   int y1 = 0;
-  latLonToScreen(le_lat, le_lon, &x0, &y0);
-  latLonToScreen(he_lat, he_lon, &x1, &y1);
+  latLonToScreen(e7ToDeg(lat_a), e7ToDeg(lon_a), &x0, &y0);
+  latLonToScreen(e7ToDeg(lat_b), e7ToDeg(lon_b), &x1, &y1);
 
   if (!segmentIntersectsDisc(x0, y0, x1, y1)) {
     return false;
@@ -199,21 +196,8 @@ bool drawRunwayLine(lgfx::LGFXBase& gfx, const data::large_airports::Runway& rw)
 
   gfx.drawWideLine(x0, y0, x1, y1, radar::kRunwayLineHalfWidth,
                    radar::kColorRunway);
+  rememberRunway(x0, y0, x1, y1, nullptr);
   return true;
-}
-
-void offsetLabelFromCenter(int ax, int ay, int* lx, int* ly) {
-  const int dx = ax - radar::kCenterX;
-  const int dy = ay - radar::kCenterY;
-  const float len = sqrtf(static_cast<float>(dx * dx + dy * dy));
-  const int gap = radar::kRunwayLabelGapPx;
-  if (len < 1.0f) {
-    *lx = ax;
-    *ly = ay - gap;
-    return;
-  }
-  *lx = ax + static_cast<int>(lroundf(dx / len * static_cast<float>(gap)));
-  *ly = ay + static_cast<int>(lroundf(dy / len * static_cast<float>(gap)));
 }
 
 void clipPointOntoOuterRing(int* x, int* y) {
@@ -232,26 +216,78 @@ void clipPointOntoOuterRing(int* x, int* y) {
   *y = cy + static_cast<int>(lroundf(static_cast<float>(dy) * scale));
 }
 
-void drawAirportLabel(lgfx::LGFXBase& gfx,
-                      const data::large_airports::Airport& ap) {
+void drawAirportLabel(lgfx::LGFXBase& gfx, const char* ident,
+                      int32_t lat, int32_t lon) {
   int ax = 0;
   int ay = 0;
-  latLonToScreen(e7ToDeg(ap.lat_e7), e7ToDeg(ap.lon_e7), &ax, &ay);
+  latLonToScreen(e7ToDeg(lat), e7ToDeg(lon), &ax, &ay);
+  const auto center = services::location::displayCenter();
+  float dx = 0.0f;
+  float dy = 0.0f;
+  float distance = 0.0f;
+  offsetKmFromCenter(e7ToDeg(lat), e7ToDeg(lon), &dx, &dy, &distance);
+  if (center.name[0] != '\0' && strcmp(center.name, ident) == 0 && distance < 3.0f)
+    return;
   clipPointOntoOuterRing(&ax, &ay);
 
-  int lx = 0;
-  int ly = 0;
-  offsetLabelFromCenter(ax, ay, &lx, &ly);
-  drawBoldRunwayLabel(gfx, ap.ident, lx, ly);
+  if (s_placed_label_count == kMaxPlacedLabels || s_runway_segments_overflow) return;
+  LabelRect label{};
+  if (!placeAirportLabel(ax, ay, gfx.textWidth(ident) + 4, gfx.fontHeight() + 2,
+                         radar::kCenterX, radar::kCenterY, radar::kCenterX - 2,
+                         s_placed_labels, s_placed_label_count, &label,
+                         s_runway_segments, s_runway_segment_count)) return;
+  s_placed_labels[s_placed_label_count++] = label;
+  gfx.fillRect(label.x, label.y, label.width, label.height, radar::kColorBackground);
+  gfx.setTextDatum(textdatum_t::top_left);
+  gfx.setTextColor(radar::kColorRunwayLabel, radar::kColorBackground);
+  gfx.drawString(ident, label.x + 2, label.y + 1);
+}
+
+struct NearbyDrawContext {
+  lgfx::LGFXBase* gfx;
+  bool labels;
+};
+
+void drawNearbyFeature(const services::nearby_airports::Feature& feature,
+                       void* context) {
+  auto& state = *static_cast<NearbyDrawContext*>(context);
+  if (feature.category & ~radar::airportCategoryMask()) return;
+  if (feature.runway) {
+    if (!state.labels && feature.has_geometry) {
+      drawRunwayLine(*state.gfx, feature.lat_a, feature.lon_a,
+                     feature.lat_b, feature.lon_b);
+    }
+    return;
+  }
+  if (!state.labels) return;
+  int x = 0;
+  int y = 0;
+  latLonToScreen(e7ToDeg(feature.lat_a), e7ToDeg(feature.lon_a), &x, &y);
+  if (distSqFromCenter(x, y) > radar::kGridOuterRadius * radar::kGridOuterRadius) return;
+  if (feature.ident[0] == '\0') {
+    state.gfx->fillCircle(x, y, 2, radar::kColorRunway);
+    return;
+  }
+  drawAirportLabel(*state.gfx, feature.ident, feature.lat_a, feature.lon_a);
+}
+
+bool isUsAirportIdent(const char* ident) {
+  return ident[0] == 'K' ||
+         (ident[0] == 'P' && (ident[1] == 'A' || ident[1] == 'H' || ident[1] == 'G')) ||
+         (ident[0] == 'T' && ident[1] == 'J');
 }
 
 }  // namespace
 
-void drawLargeAirportRunways(lgfx::LGFXBase& gfx) {
+void drawLargeAirportRunways(lgfx::LGFXBase& gfx, const LabelRect* center_label) {
   if (!radar::showRunways()) {
     return;
   }
   displayFontEnsureLoaded(gfx);
+  s_placed_label_count = 0;
+  s_runway_segment_count = 0;
+  s_runway_segments_overflow = false;
+  if (center_label != nullptr) s_placed_labels[s_placed_label_count++] = *center_label;
   const float radius_km = radar::fetchRadiusKm();
 
   uint16_t label_airports[kMaxAirportLabels];
@@ -262,9 +298,11 @@ void drawLargeAirportRunways(lgfx::LGFXBase& gfx) {
     s_label_pending[i] = false;
   }
 
-  for (size_t i = 0; i < data::large_airports::kRunwayCount; ++i) {
+  for (size_t i = 0; services::location::displayOverrideActive() &&
+                     i < data::large_airports::kRunwayCount; ++i) {
     const auto& rw = data::large_airports::kRunways[i];
     const uint16_t ap_idx = rw.airport_idx;
+    if (!isUsAirportIdent(data::large_airports::kAirports[ap_idx].ident)) continue;
     if (!s_in_range[ap_idx]) {
       const auto& ap = data::large_airports::kAirports[ap_idx];
       float dx_km = 0.0f;
@@ -277,7 +315,7 @@ void drawLargeAirportRunways(lgfx::LGFXBase& gfx) {
     if (!s_in_range[ap_idx]) {
       continue;
     }
-    if (!drawRunwayLine(gfx, rw)) {
+    if (!drawRunwayLine(gfx, rw.le_lat_e7, rw.le_lon_e7, rw.he_lat_e7, rw.he_lon_e7)) {
       continue;
     }
     if (!s_label_pending[ap_idx] && label_count < kMaxAirportLabels) {
@@ -286,14 +324,16 @@ void drawLargeAirportRunways(lgfx::LGFXBase& gfx) {
     }
   }
 
-  if (label_count > 0) {
-    initRunwayLabelStyle(gfx);
-    applyRunwayLabelStyle(gfx);
-    for (size_t i = 0; i < label_count; ++i) {
-      drawAirportLabel(gfx, data::large_airports::kAirports[label_airports[i]]);
-    }
+  NearbyDrawContext nearby{&gfx, false};
+  services::nearby_airports::visit(drawNearbyFeature, &nearby);
+  initRunwayLabelStyle(gfx);
+  applyRunwayLabelStyle(gfx);
+  for (size_t i = 0; i < label_count; ++i) {
+    const auto& airport = data::large_airports::kAirports[label_airports[i]];
+    drawAirportLabel(gfx, airport.ident, airport.lat_e7, airport.lon_e7);
   }
-  services::runway_cache::drawActive(gfx);
+  nearby.labels = true;
+  services::nearby_airports::visit(drawNearbyFeature, &nearby);
 }
 
 }  // namespace ui::runway

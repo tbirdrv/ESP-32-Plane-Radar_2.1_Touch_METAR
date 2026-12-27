@@ -16,6 +16,7 @@
 #include "hardware/display.h"
 #include "hardware/touch.h"
 #include "services/adsb_client.h"
+#include "services/nearby_airports.h"
 #include "services/radar_location.h"
 #include "services/persistent_storage.h"
 #include "services/reboot_log.h"
@@ -2026,6 +2027,7 @@ void setup() {
   ui::radar::rangeInit();
   services::reboot_log::setPhase("runway_cache_init");
   services::runway_cache::init();
+  services::nearby_airports::init();
   services::reboot_log::setPhase("adsb_poll_init");
   services::adsb::setPollFn(kUseAsyncAdsbFetch ? adsbBackgroundPollWork : adsbPollWork);
 
@@ -2090,6 +2092,8 @@ void loop() {
     delay(kLoopYieldMs);
     return;
   }
+
+  services::nearby_airports::tick();
 
   const uint32_t ota_now_ms = millis();
   if (WiFi.status() == WL_CONNECTED && g_ota_next_check_ms != 0 &&

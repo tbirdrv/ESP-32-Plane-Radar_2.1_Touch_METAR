@@ -86,6 +86,19 @@ function updateRangeOptionLabels(preferMiles) {
   }
 }
 
+function showNearbyAirportsStatus(data) {
+  const status = $("nearbyAirportsStatus");
+  if (!data.showRunways || data.nearbyAirportsStatus === "disabled") {
+    status.textContent = "";
+  } else if (data.nearbyAirportsStatus === "ready") {
+    status.textContent = `Nearby airport cache: ${data.nearbyAirportsCount} airports, ${data.nearbyRunwaysCount} runways.`;
+  } else if (data.nearbyAirportsStatus === "error") {
+    status.textContent = `Nearby airport lookup failed: ${data.nearbyAirportsError}. Retrying automatically; refresh this page to update status.`;
+  } else {
+    status.textContent = "Nearby airport lookup pending; refresh this page to update status.";
+  }
+}
+
 async function load() {
   try {
     const r = await fetch("/api/radar");
@@ -99,6 +112,12 @@ async function load() {
     $("useMiles").checked = !!d.useMiles;
     updateRangeOptionLabels($("useMiles").checked);
     $("showRunways").checked = !!d.showRunways;
+    const airportMask = Number(d.airportCategoryMask || 0);
+    $("airportPrivate").checked = !!(airportMask & 1);
+    $("airportHeliport").checked = !!(airportMask & 2);
+    $("airportSeaplane").checked = !!(airportMask & 4);
+    $("airportTurf").checked = !!(airportMask & 8);
+    showNearbyAirportsStatus(d);
     $("showGround").checked = !!d.showGround;
     $("clockWindowSec").value = Number(d.clockWindowSec || 0);
     $("clockSweep").checked = (d.clockSweep !== false);
@@ -139,6 +158,10 @@ async function save(ev) {
     rangeIndex: parseInt($("rangeIndex").value, 10),
     useMiles: $("useMiles").checked,
     showRunways: $("showRunways").checked,
+    airportCategoryMask: ($("airportPrivate").checked ? 1 : 0) |
+      ($("airportHeliport").checked ? 2 : 0) |
+      ($("airportSeaplane").checked ? 4 : 0) |
+      ($("airportTurf").checked ? 8 : 0),
     showGround: $("showGround").checked,
     clockWindowSec: parseInt($("clockWindowSec").value, 10),
     clockSweep: $("clockSweep").checked,

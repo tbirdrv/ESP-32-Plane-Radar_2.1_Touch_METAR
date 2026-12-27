@@ -20,6 +20,7 @@ constexpr char kPrefsNamespace[] = "planeradar";
 constexpr char kPrefsRangeKey[] = "rangeIdx";
 constexpr char kPrefsMilesKey[] = "useMiles";
 constexpr char kPrefsRunwaysKey[] = "showRwys";
+constexpr char kPrefsAirportCategoriesKey[] = "airportCats";
 constexpr char kPrefsGroundKey[] = "showGnd";
 constexpr char kPrefsClockWindowKey[] = "clkWinSec";
 constexpr char kPrefsLanPortalKey[] = "lanPortal";
@@ -62,6 +63,7 @@ Preferences s_prefs;
 uint8_t s_range_index = kDefaultRangeIndex;
 bool s_use_miles = true;
 bool s_show_runways = true;
+uint8_t s_airport_category_mask = 0;
 bool s_show_ground_aircraft = config::kAdsbShowGroundAircraft;
 uint8_t s_clock_minute_window_sec = kDefaultClockMinuteWindowSec;
 bool s_lan_portal_enabled = kDefaultLanPortalEnabled;
@@ -206,6 +208,7 @@ void rangeInit() {
       (saved < kRangePresetCount) ? saved : kDefaultRangeIndex;
   s_use_miles = s_prefs.getBool(kPrefsMilesKey, true);
   s_show_runways = s_prefs.getBool(kPrefsRunwaysKey, true);
+  s_airport_category_mask = s_prefs.getUChar(kPrefsAirportCategoriesKey, 0) & 15;
     s_show_ground_aircraft =
       s_prefs.getBool(kPrefsGroundKey, config::kAdsbShowGroundAircraft);
     const uint8_t saved_clock_window =
@@ -284,6 +287,18 @@ float fetchRadiusKm() {
 bool useMiles() { return s_use_miles; }
 
 bool showRunways() { return s_show_runways; }
+
+uint8_t airportCategoryMask() { return s_airport_category_mask; }
+
+void saveAirportCategoryMask(uint8_t mask) {
+  s_airport_category_mask = mask & 15;
+  if (!s_prefs.begin(kPrefsNamespace, false)) {
+    PR_SERIAL.println("Unable to save airport category settings");
+    return;
+  }
+  s_prefs.putUChar(kPrefsAirportCategoriesKey, s_airport_category_mask);
+  s_prefs.end();
+}
 
 bool showGroundAircraft() { return s_show_ground_aircraft; }
 

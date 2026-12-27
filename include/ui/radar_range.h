@@ -58,6 +58,8 @@ float fetchRadiusKm();
 
 bool useMiles();
 bool showRunways();
+uint8_t airportCategoryMask();
+void saveAirportCategoryMask(uint8_t mask);
 bool showGroundAircraft();
 uint8_t clockMinuteWindowSec();
 bool lanPortalEnabled();

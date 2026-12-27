@@ -1663,25 +1663,32 @@ void drawCenterDot(int cx, int cy) {
   s_draw->fillCircle(cx, cy, radar::kCenterDotRadius, radar::kColorCenter);
 }
 
-// Tiny always-on label above the center dot naming the active saved location.
-void drawLocationLabel(int cx, int cy) {
-  const services::location::DisplayCenter center =
-      services::location::displayCenter();
-  const char* name = center.name;
-  if (name == nullptr || name[0] == '\0') {
-    return;
-  }
-  // Match the cardinal-label font selection instead of unconditionally
-  // switching to a bitmap GFXfont: forcing bitmap mode here would clear the
-  // shared smooth (VLW) font on this gfx instance and leak into every other
-  // label drawn afterward this frame (e.g. the clock hour/minute markers),
-  // making them render oversized.
+void applyLocationLabelStyle() {
   constexpr float kLocationLabelVlwScale = 0.85f;
   if (s_cardinal_use_vlw) {
     displayFontSetSmoothSize(*s_draw, s_cardinal_vlw_size * kLocationLabelVlwScale);
   } else {
     displayFontSetBitmap(*s_draw, &fonts::FreeSans9pt7b);
   }
+}
+
+bool locationLabelBounds(int cx, int cy, runway::LabelRect* bounds) {
+  const auto center = services::location::displayCenter();
+  if (center.name[0] == '\0') return false;
+  applyLocationLabelStyle();
+  const int width = s_draw->textWidth(center.name);
+  const int height = s_draw->fontHeight();
+  *bounds = {cx - width / 2 - 2, cy - radar::kCenterDotRadius - 2 - height - 2,
+             width + 4, height + 4};
+  return true;
+}
+
+// Tiny always-on label above the center dot naming the active saved location.
+void drawLocationLabel(int cx, int cy) {
+  const auto center = services::location::displayCenter();
+  const char* name = center.name;
+  if (name[0] == '\0') return;
+  applyLocationLabelStyle();
   s_draw->setTextDatum(textdatum_t::bottom_center);
   s_draw->setTextColor(radar::kColorGrid, radar::kColorBackground);
   s_draw->drawString(name, cx, cy - radar::kCenterDotRadius - 2);
@@ -2809,7 +2816,9 @@ void drawStaticGrid(Gfx& gfx) {
   drawCrosshairs(cx, cy, grid_r, radar::kColorGrid);
   drawHourTicks(cx, cy, grid_r);
   initPalette();
-  runway::drawLargeAirportRunways(gfx);
+  runway::LabelRect center_label{};
+  const bool has_center_label = locationLabelBounds(cx, cy, &center_label);
+  runway::drawLargeAirportRunways(gfx, has_center_label ? &center_label : nullptr);
   drawCenterDot(cx, cy);
   drawLocationLabel(cx, cy);
   drawCardinalLabels();

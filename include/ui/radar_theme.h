@@ -57,7 +57,7 @@ constexpr float kAircraftTrackLineHalfWidth = static_cast<float>(scalePx(1));
 
 constexpr float kRunwayLineWidthPx = static_cast<float>(scalePx(2));
 constexpr float kRunwayLineHalfWidth = kRunwayLineWidthPx * 0.5f;
-constexpr int kRunwayLabelHeightPx = kCardinalLabelHeightPx;
+constexpr int kRunwayLabelHeightPx = scalePx(11);
 constexpr int kRunwayLabelGapPx = scalePx(3);
 /** Gap from triangle edge to tag block (px). */
 constexpr int kAircraftLabelGapPx = scalePx(4);
@@ -100,10 +100,10 @@ constexpr uint8_t kTagAltB = 255;
 constexpr uint8_t kRunwayR = 56;
 constexpr uint8_t kRunwayG = 150;
 constexpr uint8_t kRunwayB = 170;
-/** Lighter teal for ICAO labels (vs runway lines). */
-constexpr uint8_t kRunwayLabelR = 110;
-constexpr uint8_t kRunwayLabelG = 210;
-constexpr uint8_t kRunwayLabelB = 230;
+/** Green airport identifiers, distinct from runway lines. */
+constexpr uint8_t kRunwayLabelR = 80;
+constexpr uint8_t kRunwayLabelG = 220;
+constexpr uint8_t kRunwayLabelB = 80;
 
 extern uint16_t kColorBackground;
 extern uint16_t kColorGrid;

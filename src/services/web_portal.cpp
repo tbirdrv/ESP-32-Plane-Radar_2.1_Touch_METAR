@@ -35,6 +35,7 @@
 #include "services/adsb_client.h"
 #include "services/flight_history.h"
 #include "services/metar.h"
+#include "services/nearby_airports.h"
 #include "services/persistent_storage.h"
 #include "services/radar_location.h"
 #include "services/reboot_log.h"
@@ -821,6 +822,15 @@ void handleGetRadar() {
   doc["rangeIndex"] = ui::radar::rangeIndex();
   doc["useMiles"] = ui::radar::useMiles();
   doc["showRunways"] = ui::radar::showRunways();
+  doc["airportCategoryMask"] = ui::radar::airportCategoryMask();
+  const auto nearby = services::nearby_airports::status();
+  doc["nearbyAirportsStatus"] =
+      nearby.status == services::nearby_airports::Status::kReady ? "ready" :
+      nearby.status == services::nearby_airports::Status::kError ? "error" :
+      nearby.status == services::nearby_airports::Status::kPending ? "pending" : "disabled";
+  doc["nearbyAirportsError"] = nearby.error;
+  doc["nearbyAirportsCount"] = nearby.airports;
+  doc["nearbyRunwaysCount"] = nearby.runways;
   doc["showGround"] = ui::radar::showGroundAircraft();
   doc["clockWindowSec"] = ui::radar::clockMinuteWindowSec();
   doc["clockOnly"] = ui::radar::clockOnlyModeEnabled();
@@ -1072,6 +1082,9 @@ void handlePostRadar() {
 
   ui::radar::saveMilesFromPortal(checkboxArg(doc, "useMiles"));
   ui::radar::saveRunwaysFromPortal(checkboxArg(doc, "showRunways"));
+  if (!doc["airportCategoryMask"].isNull()) {
+    ui::radar::saveAirportCategoryMask(doc["airportCategoryMask"].as<uint8_t>());
+  }
   ui::radar::saveShowGroundAircraftFromPortal(checkboxArg(doc, "showGround"));
 
   char range_buf[8];

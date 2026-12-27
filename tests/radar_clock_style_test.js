@@ -23,6 +23,7 @@ let posted;
 const settings = {
   lat: 1, lon: 2, elevFt: 3, rangeIndex: 1,
   clockFlip: true, clockDigital: false, clock24Hour: true,
+  airportCategoryMask: 9,
 };
 const context = {
   document: {
@@ -48,12 +49,26 @@ vm.runInContext(fs.readFileSync("web/radar.js", "utf8"), context);
   assert.strictEqual(element("clockSweepText").textContent, "Show seconds");
   assert.strictEqual(element("clock24Hour").disabled, false);
   assert.strictEqual(element("tempUnit").disabled, true);
+  assert.strictEqual(element("airportPrivate").checked, true);
+  assert.strictEqual(element("airportHeliport").checked, false);
+  assert.strictEqual(element("airportTurf").checked, true);
+
+  context.showNearbyAirportsStatus({
+    showRunways: true, nearbyAirportsStatus: "error", nearbyAirportsError: "HTTP 429",
+  });
+  assert.match(element("nearbyAirportsStatus").textContent, /HTTP 429/);
+  context.showNearbyAirportsStatus({
+    showRunways: true, nearbyAirportsStatus: "ready",
+    nearbyAirportsCount: 3, nearbyRunwaysCount: 4,
+  });
+  assert.match(element("nearbyAirportsStatus").textContent, /3 airports, 4 runways/);
 
   await context.save({ preventDefault() {} });
   assert.strictEqual(posted.clockFlip, true);
   assert.strictEqual(posted.clockDigital, false);
   assert.strictEqual(posted.clock24Hour, true);
   assert.strictEqual(posted.clockSweep, true);
+  assert.strictEqual(posted.airportCategoryMask, 9);
 
   element("clockSweep").checked = false;
   await context.save({ preventDefault() {} });
