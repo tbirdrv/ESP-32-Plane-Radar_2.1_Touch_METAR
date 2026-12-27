@@ -127,20 +127,21 @@ constexpr uint8_t kBrightnessLevels[] = {255, 120, 40};
 constexpr int kModeHoldZoneMaxY = (config::kDisplayHeight / 2) - 1;
 constexpr int kBrightnessHoldZoneMinY = config::kDisplayHeight / 2;
 
-constexpr int kModeMenuRowCount = 9;
+constexpr int kModeMenuRowCount = 10;
 constexpr int kModeMenuAutoRow = 0;
 constexpr int kModeMenuClockAnalogRow = 1;
 constexpr int kModeMenuClockDigitalRow = 2;
-constexpr int kModeMenuRadarRow = 3;
-constexpr int kModeMenuMetarRow = 4;
-constexpr int kModeMenuRadarMetarRow = 5;
-constexpr int kModeMenuBriefingRow = 6;
-constexpr int kModeMenuLocationsRow = 7;
-constexpr int kModeMenuSettingsRow = 8;
+constexpr int kModeMenuClockFlipRow = 3;
+constexpr int kModeMenuRadarRow = 4;
+constexpr int kModeMenuMetarRow = 5;
+constexpr int kModeMenuRadarMetarRow = 6;
+constexpr int kModeMenuBriefingRow = 7;
+constexpr int kModeMenuLocationsRow = 8;
+constexpr int kModeMenuSettingsRow = 9;
 constexpr int kModeMenuCancelRow = kModeMenuRowCount;
 constexpr int kModeMenuRowX = 78;
 constexpr int kModeMenuRowW = config::kDisplayWidth - (kModeMenuRowX * 2);
-constexpr int kModeMenuRowH = 36;
+constexpr int kModeMenuRowH = 32;
 constexpr int kModeMenuRowGap = 1;
 constexpr int kModeMenuTop = 34;
 constexpr int kModeMenuCancelH = 40;
@@ -166,8 +167,10 @@ constexpr int kRangeTouchRadiusPx = 48;
 int currentModeMenuRow() {
   switch (ui::radar::displayMode()) {
     case ui::radar::DisplayMode::kClock:
-      return ui::radar::clockDigitalModeEnabled() ? kModeMenuClockDigitalRow
-                                                  : kModeMenuClockAnalogRow;
+      return ui::radar::clockStyle() == ui::radar::ClockStyle::kFlip
+                 ? kModeMenuClockFlipRow
+                 : ui::radar::clockStyle() == ui::radar::ClockStyle::kDigital
+                       ? kModeMenuClockDigitalRow : kModeMenuClockAnalogRow;
     case ui::radar::DisplayMode::kRadar:
       return kModeMenuRadarRow;
     case ui::radar::DisplayMode::kMetar:
@@ -236,37 +239,6 @@ bool isNightModeActive() {
   }
 }
 
-unsigned long speedAdaptiveFetchIntervalMs() {
-  const size_t cached_aircraft_count = services::adsb::aircraftCount();
-  if (cached_aircraft_count == 0) {
-    return 10000UL;
-  }
-
-  const float max_gs_knots = services::adsb::maxGroundSpeedKnots();
-
-  // Map traffic speed to fetch cadence:
-  // - faster traffic => shorter interval
-  // - slower traffic => longer interval to reduce HTTP load
-  // Keep requests below the feed's 1-request-per-second limit.
-  constexpr unsigned long kFastIntervalMs = 2000UL;
-  constexpr unsigned long kSlowIntervalMs = 5000UL;
-  constexpr float kFastGsKnots = 420.0f;
-  constexpr float kSlowGsKnots = 80.0f;
-
-  if (max_gs_knots >= kFastGsKnots) {
-    return kFastIntervalMs;
-  }
-  if (max_gs_knots <= kSlowGsKnots) {
-    return kSlowIntervalMs;
-  }
-
-  const float t = (max_gs_knots - kSlowGsKnots) /
-                  (kFastGsKnots - kSlowGsKnots);
-  const float interval = static_cast<float>(kSlowIntervalMs) -
-                         t * static_cast<float>(kSlowIntervalMs - kFastIntervalMs);
-  return static_cast<unsigned long>(interval + 0.5f);
-}
-
 bool pointInRangeTouchZone(int x, int y) {
   const int dx = x - kRangeTouchCenterX;
   const int dy = y - kRangeTouchCenterY;
@@ -279,6 +251,7 @@ enum class SwipeDisplayState : uint8_t {
   kLocations,
   kClockAnalog,
   kClockDigital,
+  kClockFlip,
 };
 
 // Timestamp of the last swipe-driven navigation away from the home screen.
@@ -296,8 +269,10 @@ SwipeDisplayState homeSwipeDisplayState() {
       mode == ui::radar::DisplayMode::kRadarMetar) {
     return SwipeDisplayState::kRadar;
   }
-  return ui::radar::clockDigitalModeEnabled() ? SwipeDisplayState::kClockDigital
-                                              : SwipeDisplayState::kClockAnalog;
+  return ui::radar::clockStyle() == ui::radar::ClockStyle::kFlip
+             ? SwipeDisplayState::kClockFlip
+             : ui::radar::clockStyle() == ui::radar::ClockStyle::kDigital
+                   ? SwipeDisplayState::kClockDigital : SwipeDisplayState::kClockAnalog;
 }
 
 SwipeDisplayState currentSwipeDisplayState() {
@@ -314,8 +289,10 @@ SwipeDisplayState currentSwipeDisplayState() {
       mode == ui::radar::DisplayMode::kRadarMetar) {
     return SwipeDisplayState::kRadar;
   }
-  return ui::radar::clockDigitalModeEnabled() ? SwipeDisplayState::kClockDigital
-                                              : SwipeDisplayState::kClockAnalog;
+  return ui::radar::effectiveClockStyle() == ui::radar::ClockStyle::kFlip
+             ? SwipeDisplayState::kClockFlip
+             : ui::radar::clockDigitalModeEnabled()
+                   ? SwipeDisplayState::kClockDigital : SwipeDisplayState::kClockAnalog;
 }
 
 SwipeDisplayState nextSwipeDisplayState(SwipeDisplayState state, bool forward) {
@@ -330,17 +307,19 @@ SwipeDisplayState nextSwipeDisplayState(SwipeDisplayState state, bool forward) {
       case SwipeDisplayState::kClockAnalog:
         return SwipeDisplayState::kClockDigital;
       case SwipeDisplayState::kClockDigital:
+        return SwipeDisplayState::kClockFlip;
+      case SwipeDisplayState::kClockFlip:
       default:
         return SwipeDisplayState::kRadar;
     }
   }
 
   // Reverse traversal of the same circle used going forward (Radar ->
-  // Briefing -> Locations -> ClockAnalog -> ClockDigital -> Radar), so
+  // Briefing -> Locations -> ClockAnalog -> ClockDigital -> ClockFlip -> Radar), so
   // swiping either direction always cycles back around to the start screen.
   switch (state) {
     case SwipeDisplayState::kRadar:
-      return SwipeDisplayState::kClockDigital;
+      return SwipeDisplayState::kClockFlip;
     case SwipeDisplayState::kBriefing:
       return SwipeDisplayState::kRadar;
     case SwipeDisplayState::kLocations:
@@ -348,8 +327,10 @@ SwipeDisplayState nextSwipeDisplayState(SwipeDisplayState state, bool forward) {
     case SwipeDisplayState::kClockAnalog:
       return SwipeDisplayState::kLocations;
     case SwipeDisplayState::kClockDigital:
-    default:
       return SwipeDisplayState::kClockAnalog;
+    case SwipeDisplayState::kClockFlip:
+    default:
+      return SwipeDisplayState::kClockDigital;
   }
 }
 
@@ -376,12 +357,17 @@ void applySwipeDisplayState(SwipeDisplayState state) {
       ui::radarDisplayShowLocationPicker();
       break;
     case SwipeDisplayState::kClockAnalog:
-      ui::radar::setClockDigitalModeEnabled(false);
-      ui::radar::setSwipeDisplayOverride(ui::radar::DisplayMode::kClock);
-      break;
     case SwipeDisplayState::kClockDigital:
-      ui::radar::setClockDigitalModeEnabled(true);
-      ui::radar::setSwipeDisplayOverride(ui::radar::DisplayMode::kClock);
+    case SwipeDisplayState::kClockFlip:
+      if (state == home) {
+        ui::radar::clearSwipeDisplayOverride();
+      } else {
+        ui::radar::setSwipeDisplayOverride(ui::radar::DisplayMode::kClock);
+        ui::radar::setSwipeClockStyle(
+            state == SwipeDisplayState::kClockFlip ? ui::radar::ClockStyle::kFlip :
+            state == SwipeDisplayState::kClockDigital ? ui::radar::ClockStyle::kDigital :
+                                                       ui::radar::ClockStyle::kAnalog);
+      }
       break;
   }
   g_swipe_away_since_ms = (state == home) ? 0 : millis();
@@ -399,6 +385,8 @@ const char* swipeDisplayStateName(SwipeDisplayState state) {
       return "CLOCK-ANALOG";
     case SwipeDisplayState::kClockDigital:
       return "CLOCK-DIGITAL";
+    case SwipeDisplayState::kClockFlip:
+      return "CLOCK-FLIP";
     default:
       return "UNKNOWN";
   }
@@ -863,7 +851,7 @@ void refreshRadarAfterMenuClose() {
 
 void drawModeSelectionScreen() {
   const ui::radar::DisplayMode active_mode = ui::radar::displayMode();
-  const bool active_clock_digital = ui::radar::clockDigitalModeEnabled();
+  const auto active_clock_style = ui::radar::clockStyle();
 
   constexpr float kModeMenuTitleSize = 1.35f;
   constexpr float kModeMenuRowSize = 1.2f;
@@ -877,7 +865,7 @@ void drawModeSelectionScreen() {
   tft.drawString("Display Mode", config::kDisplayWidth / 2, 8);
 
   const char* labels[kModeMenuRowCount] = {
-      "AUTO", "ANALOG CLOCK", "DIGITAL CLOCK", "RADAR ONLY", "METAR ONLY",
+      "AUTO", "ANALOG CLOCK", "DIGITAL CLOCK", "FLIP CLOCK", "RADAR ONLY", "METAR ONLY",
       "RADAR + METAR", "BRIEFING", "LOCATIONS", "SETTINGS"};
   const uint16_t box_bg = tft.color565(26, 36, 44);
   const uint16_t box_border = tft.color565(80, 170, 220);
@@ -888,9 +876,11 @@ void drawModeSelectionScreen() {
     const bool is_active =
         (i == kModeMenuAutoRow && active_mode == ui::radar::DisplayMode::kAuto) ||
         (i == kModeMenuClockAnalogRow && active_mode == ui::radar::DisplayMode::kClock &&
-         !active_clock_digital) ||
+         active_clock_style == ui::radar::ClockStyle::kAnalog) ||
         (i == kModeMenuClockDigitalRow && active_mode == ui::radar::DisplayMode::kClock &&
-         active_clock_digital) ||
+         active_clock_style == ui::radar::ClockStyle::kDigital) ||
+        (i == kModeMenuClockFlipRow && active_mode == ui::radar::DisplayMode::kClock &&
+         active_clock_style == ui::radar::ClockStyle::kFlip) ||
         (i == kModeMenuRadarRow && active_mode == ui::radar::DisplayMode::kRadar) ||
         (i == kModeMenuMetarRow && active_mode == ui::radar::DisplayMode::kMetar) ||
         (i == kModeMenuRadarMetarRow &&
@@ -1494,6 +1484,10 @@ bool handleModeTouchUi() {
         case kModeMenuClockDigitalRow:
           applyDisplayModeAndClose(ui::radar::DisplayMode::kClock, true, true);
           break;
+        case kModeMenuClockFlipRow:
+          ui::radar::setClockStyle(ui::radar::ClockStyle::kFlip);
+          applyDisplayModeAndClose(ui::radar::DisplayMode::kClock, false, false);
+          break;
         case kModeMenuRadarRow:
           applyDisplayModeAndClose(ui::radar::DisplayMode::kRadar, false, false);
           break;
@@ -1869,19 +1863,12 @@ void fetchAndDrawAircraft() {
   // which prevents the UI from appearing stuck in clock mode.
   ui::radarDisplayRefreshAircraft();
 
-  // After display refresh, do one OpenSky route lookup (at most) for
-  // any aircraft missing d/d data. One TLS call per fetchAndDraw cycle.
-  services::adsb::tickRouteUpdates();
-
   handleBootButton();
 }
 
 bool fetchAircraftDataOnly(bool tick_second_marker) {
-  // ADS-B fetches keep running regardless of clock/radar display mode so
-  // flight tracking/history isn't lost while a clock screen is shown.
-  // Pause ADS-B fetches whenever a portal is active so the web server
-  // can use CPU and socket resources without starvation.
-  if (wifiPortalActive()) {
+  // Recheck the saved mode in the worker in case it changed after scheduling.
+  if (ui::radar::clockOnlyModeEnabled() || wifiPortalActive()) {
     return false;
   }
 
@@ -1976,7 +1963,7 @@ void serviceAdsbFetchAsync() {
 #endif
 
 bool minuteClockWindowActive() {
-  if (ui::radar::radarOnlyModeEnabled()) {
+  if (ui::radar::displayMode() != ui::radar::DisplayMode::kAuto) {
     return false;
   }
   const uint8_t minute_window_sec = ui::radar::clockMinuteWindowSec();
@@ -2341,9 +2328,16 @@ void loop() {
       showRadarIfConnected();
       // reset clock timer
       g_last_clock_ms = millis();
-      if (millis() - s_last_render_ms >= kMaxFrameMs) {
+      if (services::adsb::pollingAllowed(ui::radar::clockOnlyModeEnabled(),
+                                        isNightModeActive()) &&
+          millis() - s_last_render_ms >= kMaxFrameMs) {
         s_last_render_ms = millis();
         g_last_adsb_fetch_ms = millis() - config::kAdsbFetchIntervalMs;
+#if defined(ESP32)
+        if (kUseAsyncAdsbFetch) {
+          requestAdsbFetchAsync();
+        } else
+#endif
         fetchAndDrawAircraft();
         g_last_adsb_fetch_ms = millis();
       }
@@ -2360,11 +2354,12 @@ void loop() {
 
       const bool clock_window_active = minuteClockWindowActive();
       const bool clock_display_active = ui::radarDisplayIsClockVisible();
-      const unsigned long fetch_interval_ms = speedAdaptiveFetchIntervalMs();
+      const unsigned long fetch_interval_ms = services::adsb::speedAdaptiveFetchIntervalMs(
+          services::adsb::trafficSpeedSummary());
 
-      // Poll ADS-B on interval, but avoid blocking fetches during minute clock window
-      // and skip entirely during night mode (no aircraft data needed).
-      if (!clock_window_active && !isNightModeActive() &&
+      // The Auto clock window affects rendering, not ADS-B polling.
+      if (services::adsb::pollingAllowed(ui::radar::clockOnlyModeEnabled(),
+                                        isNightModeActive()) &&
           millis() - g_last_adsb_fetch_ms >= fetch_interval_ms) {
 #if defined(ESP32)
         if (kUseAsyncAdsbFetch) {
@@ -2416,6 +2411,18 @@ void loop() {
       // The display module itself guards by current view/mode, so call this
       // every loop to avoid missing updates due to stale mode state.
       ui::radarDisplayTickSecondMarker();
+    }
+  }
+
+  // Keep the age warning current even when Wi-Fi is down and no fetch completes.
+  static unsigned long s_last_stale_redraw_ms = 0;
+  if (millis() - s_last_stale_redraw_ms >= 5000UL) {
+    s_last_stale_redraw_ms = millis();
+    const services::adsb::Stats stats = services::adsb::getStats();
+    if (services::adsb::isSnapshotStale(stats) &&
+        millis() - s_last_render_ms >= kMaxFrameMs) {
+      s_last_render_ms = millis();
+      ui::radarDisplayRefreshAircraft();
     }
   }
 

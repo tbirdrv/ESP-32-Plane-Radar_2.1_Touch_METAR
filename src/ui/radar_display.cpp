@@ -18,6 +18,7 @@
 #include "services/time_sync.h"
 #include "services/timezone_calc.h"
 #include "services/weather.h"
+#include "ui/aircraft_tag_layout.h"
 #include "ui/radar_range.h"
 #include "ui/radar_theme.h"
 #include "ui/metar_display.h"
@@ -73,6 +74,24 @@ bool parseTimeString(const char* time_str, int& hour, int& minute) {
   return (hour >= 0 && hour < 24 && minute >= 0 && minute < 60);
 }
 
+void formatHhMmLabel(const char* hhmm, bool use_24h, char* out, size_t out_len) {
+  if (out == nullptr || out_len == 0) {
+    return;
+  }
+  out[0] = '\0';
+  int hour = 0;
+  int minute = 0;
+  if (!parseTimeString(hhmm, hour, minute)) {
+    return;
+  }
+  if (use_24h) {
+    snprintf(out, out_len, "%02d:%02d", hour, minute);
+  } else {
+    const int hour12 = hour % 12 == 0 ? 12 : hour % 12;
+    snprintf(out, out_len, "%d:%02d %s", hour12, minute, hour >= 12 ? "PM" : "AM");
+  }
+}
+
 // Helper: check if current local time is within night mode range
 bool isNightModeActive(time_t local_time, const char* start_time_str, const char* end_time_str) {
   int start_hour, start_min, end_hour, end_min;
@@ -102,13 +121,15 @@ bool isNightModeActive(time_t local_time, const char* start_time_str, const char
   }
 }
 
-uint16_t rgb565Lerp(uint8_t r1, uint8_t g1, uint8_t b1,
-                    uint8_t r2, uint8_t g2, uint8_t b2, float t) {
-  const uint8_t r = lerpByte(r1, r2, t);
-  const uint8_t g = lerpByte(g1, g2, t);
-  const uint8_t b = lerpByte(b1, b2, t);
+uint16_t displayRgbColor(uint8_t r, uint8_t g, uint8_t b) {
   // GC9A01 on this board has BGR panel order; swap R/B to match.
   return config::kDisplayRgbOrder ? tft.color565(b, g, r) : tft.color565(r, g, b);
+}
+
+uint16_t rgb565Lerp(uint8_t r1, uint8_t g1, uint8_t b1,
+                    uint8_t r2, uint8_t g2, uint8_t b2, float t) {
+  return displayRgbColor(lerpByte(r1, r2, t), lerpByte(g1, g2, t),
+                         lerpByte(b1, b2, t));
 }
 
 uint16_t groundSpeedColor(float speed_knots) {
@@ -736,17 +757,9 @@ void applyTagStyle() {
   }
 }
 
-void formatAircraftTypeSpeed(const services::adsb::Aircraft& plane, char* out, size_t out_len) {
-  if (out == nullptr || out_len == 0) {
-    return;
-  }
-  if (plane.type[0] == '\0') {
-    out[0] = '\0';
-  } else if (plane.gs_knots > 0.0f) {
-    snprintf(out, out_len, "%s %.0fKT", plane.type, plane.gs_knots);
-  } else {
-    strlcpy(out, plane.type, out_len);
-  }
+int tagTypeSpeedGap() {
+  return radar::typeSpeedGap(s_draw->textWidth("X X") - s_draw->textWidth("XX"),
+                             s_draw->fontHeight(), radar::scalePx(4));
 }
 
 int measureTagBlockWidth(const services::adsb::Aircraft& plane) {
@@ -759,9 +772,12 @@ int measureTagBlockWidth(const services::adsb::Aircraft& plane) {
     }
   }
   if (plane.type[0] != '\0') {
-    char type_speed[20];
-    formatAircraftTypeSpeed(plane, type_speed, sizeof(type_speed));
-    const int w = s_draw->textWidth(type_speed);
+    int w = s_draw->textWidth(plane.type);
+    if (plane.gs_knots > 0.0f) {
+      char speed[12];
+      snprintf(speed, sizeof(speed), "%.0fKT", plane.gs_knots);
+      w += tagTypeSpeedGap() + s_draw->textWidth(speed);
+    }
     if (w > max_w) {
       max_w = w;
     }
@@ -788,6 +804,14 @@ struct TagPlacement {
   bool tag_centered = false;
   bool tag_below = false;
 };
+
+radar::AircraftMarkerBounds aircraftMarkerBounds(int x, int y, bool is_emergency) {
+  const float scale = is_emergency ? 1.25f : 1.0f;
+  const int half_extent = static_cast<int>(ceilf(
+      (radar::kAircraftNoseLenPx + radar::kAircraftTailHalfPx) * scale)) +
+      radar::scalePx(3);
+  return {x, y, half_extent};
+}
 
 bool tagPlacementFitsDisplay(const TagPlacement& placement) {
   const int inset = radar::scalePx(4);
@@ -850,8 +874,8 @@ void buildTagPlacementCandidate(int marker_x, int marker_y, int block_w,
                                 bool tag_centered, bool tag_below,
                                 int horizontal_offset, int y_offset,
                                 size_t plane_index, TagPlacement* out) {
-  const int symbol_half =
-      radar::kAircraftNoseLenPx + radar::kAircraftTailHalfPx;
+  const int symbol_half = static_cast<int>(ceilf(
+      (radar::kAircraftNoseLenPx + radar::kAircraftTailHalfPx) * s_tag_scale));
 
   int anchor_x = marker_x;
   if (tag_centered) {
@@ -896,44 +920,12 @@ void buildTagPlacementCandidate(int marker_x, int marker_y, int block_w,
   out->tag_below = tag_below;
 }
 
-struct TagPlacementScore {
-  int tag_overlap_hits = 0;
-  int tag_overlap_area = 0;
-  int other_aircraft_marker_overlap = 0;
-  int distance_sq = 0;
-  int direction_penalty = 0;
-  int side_penalty = 0;
-};
-
-bool isBetterTagPlacementScore(const TagPlacementScore& candidate,
-                               const TagPlacementScore& current) {
-  if (candidate.tag_overlap_hits != current.tag_overlap_hits) {
-    return candidate.tag_overlap_hits < current.tag_overlap_hits;
-  }
-  if (candidate.tag_overlap_area != current.tag_overlap_area) {
-    return candidate.tag_overlap_area < current.tag_overlap_area;
-  }
-  if (candidate.other_aircraft_marker_overlap !=
-      current.other_aircraft_marker_overlap) {
-    return candidate.other_aircraft_marker_overlap <
-           current.other_aircraft_marker_overlap;
-  }
-  if (candidate.distance_sq != current.distance_sq) {
-    return candidate.distance_sq < current.distance_sq;
-  }
-  if (candidate.direction_penalty != current.direction_penalty) {
-    return candidate.direction_penalty < current.direction_penalty;
-  }
-  return candidate.side_penalty < current.side_penalty;
-}
-
-TagPlacementScore tagPlacementScore(const TagPlacement& candidate,
-                                    int marker_x, int marker_y,
-                                    const TagPlacement* placed,
-                                    size_t placed_count, bool prefer_right,
-                                    int step, float forward_x,
-                                    float forward_y) {
-  TagPlacementScore score{};
+radar::TagPlacementScore tagPlacementScore(
+    const TagPlacement& candidate, int marker_x, int marker_y,
+    const TagPlacement* placed, size_t placed_count,
+    const radar::AircraftMarkerBounds* markers, size_t marker_count,
+    bool prefer_right, int step, float forward_x, float forward_y) {
+  radar::TagPlacementScore score{};
   constexpr int kAvoidPadding = 2;
 
   for (size_t i = 0; i < placed_count; ++i) {
@@ -951,23 +943,8 @@ TagPlacementScore tagPlacementScore(const TagPlacement& candidate,
     }
   }
 
-  const int symbol_half =
-      radar::kAircraftNoseLenPx + radar::kAircraftTailHalfPx;
-  const int marker_pad = radar::scalePx(8);
-  for (size_t i = 0; i < placed_count; ++i) {
-    if (placed[i].plane_index == candidate.plane_index) {
-      continue;
-    }
-    const int marker_left = placed[i].marker_x - symbol_half - marker_pad;
-    const int marker_right = placed[i].marker_x + symbol_half + marker_pad;
-    const int marker_top = placed[i].marker_y - symbol_half - marker_pad;
-    const int marker_bottom = placed[i].marker_y + symbol_half + marker_pad;
-    if (rectsOverlap(candidate.left, candidate.top, candidate.right,
-                     candidate.bottom, marker_left, marker_top, marker_right,
-                     marker_bottom, 0)) {
-      ++score.other_aircraft_marker_overlap;
-    }
-  }
+  score.marker_overlap_hits = radar::countMarkerOverlaps(
+      candidate.left, candidate.top, candidate.right, candidate.bottom, markers, marker_count);
 
   const int label_center_x = (candidate.left + candidate.right) / 2;
   const int label_center_y = (candidate.top + candidate.bottom) / 2;
@@ -994,7 +971,8 @@ TagPlacementScore tagPlacementScore(const TagPlacement& candidate,
 void chooseTagPlacement(int marker_x, int marker_y,
                         const services::adsb::Aircraft& target,
                         size_t plane_index, const TagPlacement* placed,
-                        size_t placed_count, TagPlacement* out) {
+                        size_t placed_count, const radar::AircraftMarkerBounds* markers,
+                        size_t marker_count, TagPlacement* out) {
   initTagLabelMetrics();
   applyTagStyle();
 
@@ -1015,9 +993,22 @@ void chooseTagPlacement(int marker_x, int marker_y,
   const int horizontal_offsets[] = {0, block_w};
 
   bool best_set = false;
-  TagPlacementScore best_score{};
+  radar::TagPlacementScore best_score{};
   TagPlacement best{};
 
+  auto considerCandidate = [&](const TagPlacement& candidate) {
+    if (!tagPlacementFitsDisplay(candidate)) {
+      return;
+    }
+    const radar::TagPlacementScore score =
+        tagPlacementScore(candidate, marker_x, marker_y, placed, placed_count,
+                          markers, marker_count, prefer_right, step, forward_x, forward_y);
+    if (!best_set || radar::isBetterTagPlacementScore(score, best_score)) {
+      best = candidate;
+      best_score = score;
+      best_set = true;
+    }
+  };
   auto consider = [&](bool tag_on_right, bool tag_centered, bool tag_below,
                       int horizontal_offset, int y_offset) {
     TagPlacement candidate{};
@@ -1025,17 +1016,7 @@ void chooseTagPlacement(int marker_x, int marker_y,
                                tag_on_right, tag_centered, tag_below,
                                horizontal_offset, y_offset, plane_index,
                                &candidate);
-    if (!tagPlacementFitsDisplay(candidate)) {
-      return;
-    }
-    const TagPlacementScore score =
-        tagPlacementScore(candidate, marker_x, marker_y, placed, placed_count,
-                          prefer_right, step, forward_x, forward_y);
-    if (!best_set || isBetterTagPlacementScore(score, best_score)) {
-      best = candidate;
-      best_score = score;
-      best_set = true;
-    }
+    considerCandidate(candidate);
   };
 
   for (int side_try = 0; side_try < 2; ++side_try) {
@@ -1055,6 +1036,30 @@ void chooseTagPlacement(int marker_x, int marker_y,
   consider(false, true, false, 0, 0);
   consider(false, true, true, 0, 0);
 
+  if (!best_set || best_score.marker_overlap_hits > 0) {
+    const int inset = radar::scalePx(4);
+    const int grid_step = radar::scalePx(4);
+    for (int top = inset; top + block_h < radar::kSize - inset; top += grid_step) {
+      for (int left = inset; left + block_w < radar::kSize - inset; left += grid_step) {
+        if (radar::countMarkerOverlaps(left, top, left + block_w, top + block_h,
+                                       markers, marker_count) != 0) {
+          continue;
+        }
+        TagPlacement candidate{};
+        candidate.plane_index = plane_index;
+        candidate.left = left;
+        candidate.right = left + block_w;
+        candidate.top = top;
+        candidate.bottom = top + block_h;
+        candidate.marker_x = marker_x;
+        candidate.marker_y = marker_y;
+        candidate.tag_on_right = left + block_w / 2 >= marker_x;
+        candidate.anchor_x = candidate.tag_on_right ? candidate.left : candidate.right;
+        considerCandidate(candidate);
+      }
+    }
+  }
+
   if (!best_set) {
     best.plane_index = plane_index;
     best.anchor_x = radar::kCenterX;
@@ -1073,7 +1078,9 @@ void chooseTagPlacement(int marker_x, int marker_y,
 
 void optimizeTagPlacements(TagPlacement* placements, size_t first,
                            size_t count,
-                           const services::adsb::Aircraft* planes) {
+                           const services::adsb::Aircraft* planes,
+                           const radar::AircraftMarkerBounds* markers,
+                           size_t marker_count) {
   constexpr int kOptimizationPasses = 2;
   for (int pass = 0; pass < kOptimizationPasses; ++pass) {
     if ((pass % 2) == 0) {
@@ -1082,6 +1089,7 @@ void optimizeTagPlacements(TagPlacement* placements, size_t first,
         TagPlacement improved{};
         chooseTagPlacement(placements[i].marker_x, placements[i].marker_y,
                            planes[plane_index], plane_index, placements, count,
+                           markers, marker_count,
                            &improved);
         placements[i] = improved;
       }
@@ -1093,6 +1101,7 @@ void optimizeTagPlacements(TagPlacement* placements, size_t first,
         chooseTagPlacement(placements[placement_index].marker_x,
                            placements[placement_index].marker_y,
                            planes[plane_index], plane_index, placements, count,
+                           markers, marker_count,
                            &improved);
         placements[placement_index] = improved;
       }
@@ -1142,23 +1151,20 @@ void drawAircraftTagWithPlacement(const services::adsb::Aircraft& target,
     s_draw->setTextColor(callsign_color, radar::kColorBackground);
     s_draw->drawString(target.callsign, placement.anchor_x, ly);
     
-    // Underline callsign if route is confirmed or if emergency
-    if (target.route_quality == services::adsb::RouteQuality::kConfirmed || is_emergency) {
+    if (is_emergency || target.route_quality == services::adsb::RouteQuality::kConfirmed) {
       const int text_w = s_draw->textWidth(target.callsign);
       const int underline_y = ly + s_draw->fontHeight() - 2;
-      int line_x_start, line_x_end;
+      int line_x_start;
       if (placement.tag_centered) {
         line_x_start = placement.anchor_x - text_w / 2;
-        line_x_end = line_x_start + text_w;
       } else if (placement.tag_on_right) {
         line_x_start = placement.anchor_x;
-        line_x_end = placement.anchor_x + text_w;
       } else {
         line_x_start = placement.anchor_x - text_w;
-        line_x_end = placement.anchor_x;
       }
-      s_draw->setColor(is_emergency ? emergency_red : TFT_WHITE);
-      s_draw->drawFastHLine(line_x_start, underline_y, text_w, is_emergency ? emergency_red : TFT_WHITE);
+      const uint16_t underline_color = is_emergency ? emergency_red : TFT_WHITE;
+      s_draw->setColor(underline_color);
+      s_draw->drawFastHLine(line_x_start, underline_y, text_w, underline_color);
     }
   }
   ly += s_draw->fontHeight();
@@ -1174,22 +1180,25 @@ void drawAircraftTagWithPlacement(const services::adsb::Aircraft& target,
       snprintf(speed, sizeof(speed), "%.0fKT", target.gs_knots);
       const int type_width = s_draw->textWidth(target.type);
       const int speed_width = s_draw->textWidth(speed);
-      const int gap_width = s_draw->textWidth(" ");
+      const int gap_width = tagTypeSpeedGap();
+      const radar::TypeSpeedPositions positions = radar::typeSpeedPositions(
+          placement.anchor_x, type_width, speed_width, gap_width,
+          placement.tag_centered, placement.tag_on_right);
       if (placement.tag_centered) {
-        const int total_width = type_width + gap_width + speed_width;
-        const int type_x = placement.anchor_x - total_width / 2;
-        s_draw->drawString(target.type, type_x, ly);
+        s_draw->setTextDatum(textdatum_t::top_left);
+        s_draw->drawString(target.type, positions.type_x, ly);
         s_draw->setTextColor(groundSpeedColor(target.gs_knots), radar::kColorBackground);
-        s_draw->drawString(speed, type_x + type_width + gap_width, ly);
+        s_draw->drawString(speed, positions.speed_x, ly);
+        s_draw->setTextDatum(tag_datum);
       } else if (placement.tag_on_right) {
-        s_draw->drawString(target.type, placement.anchor_x, ly);
+        s_draw->drawString(target.type, positions.type_x, ly);
         s_draw->setTextColor(groundSpeedColor(target.gs_knots), radar::kColorBackground);
-        s_draw->drawString(speed, placement.anchor_x + type_width + gap_width, ly);
+        s_draw->drawString(speed, positions.speed_x, ly);
       } else {
         s_draw->setTextColor(groundSpeedColor(target.gs_knots), radar::kColorBackground);
-        s_draw->drawString(speed, placement.anchor_x, ly);
+        s_draw->drawString(speed, positions.speed_x, ly);
         s_draw->setTextColor(radar::kColorTagType, radar::kColorBackground);
-        s_draw->drawString(target.type, placement.anchor_x - speed_width - gap_width, ly);
+        s_draw->drawString(target.type, positions.type_x, ly);
       }
     } else {
       s_draw->drawString(target.type, placement.anchor_x, ly);
@@ -1261,9 +1270,11 @@ void drawAircraft() {
   AircraftDrawItem items[services::adsb::kMaxAircraft];
   AircraftDrawItem emergency_items[services::adsb::kMaxAircraft];
   BeyondDotDrawItem dots[services::adsb::kMaxAircraft];
+  radar::AircraftMarkerBounds markers[services::adsb::kMaxAircraft];
   size_t draw_count = 0;
   size_t emergency_count = 0;
   size_t dot_count = 0;
+  size_t marker_count = 0;
 
   // Debug: show if emergency test is active
   if (s_emergency_test_hex[0]) {
@@ -1307,6 +1318,7 @@ void drawAircraft() {
       item.x = x;
       item.y = y;
       item.dist_sq = distSqFromCenter(x, y);
+      markers[marker_count++] = aircraftMarkerBounds(x, y, is_emergency);
       
       if (is_emergency) {
         emergency_items[emergency_count++] = item;
@@ -1327,6 +1339,8 @@ void drawAircraft() {
     dots[dot_count].dist_sq = distSqFromCenter(dot_x, dot_y);
     dots[dot_count].alt_ft = planes[i].alt_ft;
     ++dot_count;
+    markers[marker_count++] = {dot_x, dot_y,
+                               radar::kBeyondRingDotRadiusPx + radar::scalePx(3)};
   }
 
   sortBeyondDotsFarFirst(dots, dot_count);
@@ -1349,11 +1363,11 @@ void drawAircraft() {
 
     TagPlacement placement{};
     chooseTagPlacement(x, y, planes[i], i, placed_tags,
-                       placed_tag_count, &placement);
+                       placed_tag_count, markers, marker_count, &placement);
     placed_tags[placed_tag_count] = placement;
     ++placed_tag_count;
   }
-  optimizeTagPlacements(placed_tags, 0, placed_tag_count, planes);
+  optimizeTagPlacements(placed_tags, 0, placed_tag_count, planes, markers, marker_count);
   for (size_t t = 0; t < placed_tag_count; ++t) {
     drawAircraftTagWithPlacement(planes[placed_tags[t].plane_index],
                                  placed_tags[t], false);
@@ -1383,14 +1397,14 @@ void drawAircraft() {
       if (tag_visible) {
         TagPlacement placement{};
         chooseTagPlacement(x, y, planes[i], i, placed_tags,
-                           placed_tag_count, &placement);
+                           placed_tag_count, markers, marker_count, &placement);
         placed_tags[placed_tag_count] = placement;
         ++placed_tag_count;
       }
     }
     if (tag_visible) {
       optimizeTagPlacements(placed_tags, first_emergency_tag,
-                            placed_tag_count, planes);
+                            placed_tag_count, planes, markers, marker_count);
       for (size_t t = first_emergency_tag; t < placed_tag_count; ++t) {
         drawAircraftTagWithPlacement(planes[placed_tags[t].plane_index],
                                      placed_tags[t], true);
@@ -1896,18 +1910,31 @@ void drawAircraftCountLabel(int cy, size_t aircraft_count) {
                                textdatum_t::middle_left, false);
 }
 
-void drawAdsbFeedNotice() {
+void drawAdsbFeedNotice(bool stale_only = false) {
   const services::adsb::Stats stats = services::adsb::getStats();
+  const bool stale = services::adsb::isSnapshotStale(stats);
   const bool has_transport_issue =
       stats.consecutive_fetch_failures >= 2 &&
       stats.last_aircraft_count == 0;
-  if (!has_transport_issue) {
+  if (!stale && (stale_only || !has_transport_issue)) {
     return;
   }
 
-  const char* line1 = "ADS-B FEED ERROR";
+  const char* line1 = stale ? "ADS-B DATA STALE" : "ADS-B FEED ERROR";
   char line2[40];
-  if (stats.last_status_message[0] != '\0') {
+  if (stale) {
+    const uint64_t age = stats.aircraft_snapshot_age_sec;
+    if (age < 60) {
+      snprintf(line2, sizeof(line2), "Last update: %llu sec ago",
+               static_cast<unsigned long long>(age));
+    } else if (age < 3600) {
+      snprintf(line2, sizeof(line2), "Last update: %llu min ago",
+               static_cast<unsigned long long>(age / 60));
+    } else {
+      snprintf(line2, sizeof(line2), "Last update: %llu hr ago",
+               static_cast<unsigned long long>(age / 3600));
+    }
+  } else if (stats.last_status_message[0] != '\0') {
     strlcpy(line2, stats.last_status_message, sizeof(line2));
   } else {
     snprintf(line2, sizeof(line2), "HTTP %ld, fail x%lu",
@@ -2233,6 +2260,159 @@ void drawClockFace(int cx, int cy, int radius, time_t localTime, bool tickSecond
   s_draw->setTextDatum(textdatum_t::top_left);
 }
 
+void drawFlipClockFace(int cx, int cy, time_t local_time) {
+  const DrawScope scope(*s_draw);
+  const struct tm* time_info = localtime(&local_time);
+  if (time_info == nullptr) {
+    return;
+  }
+
+  const int hour24 = time_info->tm_hour;
+  int hour = hour24;
+  if (!radar::clockUse24HourFormat()) {
+    hour = hour24 % 12;
+    if (hour == 0) hour = 12;
+  }
+  char digits[5];
+  snprintf(digits, sizeof(digits), "%02d%02d", hour, time_info->tm_min);
+
+  static char previous[5] = "";
+  static char current[5] = "";
+  static time_t last_minute = static_cast<time_t>(-1);
+  static unsigned long last_draw_ms = 0;
+  static unsigned long flip_started_ms = 0;
+  static bool flipping = false;
+  static time_t last_second = static_cast<time_t>(-1);
+  static unsigned long roll_started_ms = 0;
+  static bool rolling = false;
+  const unsigned long now = millis();
+  const bool recently_drawn = now - last_draw_ms < 1000;
+  const time_t minute = local_time / 60;
+  if (strcmp(digits, current) != 0) {
+    flipping = current[0] != '\0' && minute == last_minute + 1 &&
+               recently_drawn;
+    memcpy(previous, current, sizeof(previous));
+    memcpy(current, digits, sizeof(current));
+    flip_started_ms = now;
+  }
+  if (local_time != last_second) {
+    rolling = last_second != static_cast<time_t>(-1) &&
+              local_time == last_second + 1 && recently_drawn;
+    roll_started_ms = now;
+    last_second = local_time;
+  }
+  last_minute = minute;
+  last_draw_ms = now;
+
+  constexpr unsigned long kFlipDurationMs = 420;
+  const unsigned long elapsed = now - flip_started_ms;
+  if (elapsed >= kFlipDurationMs) flipping = false;
+  const float progress = flipping ? static_cast<float>(elapsed) / kFlipDurationMs : 1.0f;
+  constexpr int tile_w = 76;
+  constexpr int tile_h = 146;
+  constexpr int gap = 5;
+  constexpr int colon_gap = 27;
+  const int first_x = cx - (4 * tile_w + 2 * gap + colon_gap) / 2;
+  const int top = cy - tile_h / 2;
+  const uint16_t top_color = tft.color565(49, 48, 53);
+  const uint16_t bottom_color = tft.color565(65, 64, 69);
+  const uint16_t white = tft.color565(250, 250, 250);
+  const uint16_t black = tft.color565(0, 0, 0);
+
+  s_draw->fillScreen(black);
+  displayFontSetBitmap(*s_draw, &fonts::FreeSansBold24pt7b);
+  s_draw->setTextDatum(textdatum_t::middle_center);
+  s_draw->setTextColor(white);
+  for (int i = 0; i < 4; ++i) {
+    const int x = first_x + i * (tile_w + gap) + (i >= 2 ? colon_gap - gap : 0);
+    s_draw->fillRoundRect(x, top, tile_w, tile_h, 6, top_color);
+    s_draw->fillRect(x, cy, tile_w, tile_h / 2 - 5, bottom_color);
+    s_draw->fillRoundRect(x, cy - 5, tile_w, tile_h / 2 + 5, 6, bottom_color);
+
+    auto drawHalf = [&](char digit, bool upper, float scale_y) {
+      const char label[] = {digit, '\0'};
+      s_draw->setClipRect(x, upper ? top : cy, tile_w, tile_h / 2);
+      s_draw->setTextSize(1.7f, scale_y);
+      s_draw->drawString(label, x + tile_w / 2, cy);
+      s_draw->clearClipRect();
+    };
+
+    const bool changed = flipping && previous[i] != current[i];
+    drawHalf(current[i], true, 2.5f);
+    drawHalf(changed ? previous[i] : current[i], false, 2.5f);
+    if (changed && progress < 0.5f) {
+      const float scale = 1.0f - progress * 2.0f;
+      const int flap_h = static_cast<int>((tile_h / 2) * scale);
+      s_draw->fillRect(x, cy - flap_h, tile_w, flap_h, top_color);
+      if (flap_h > 0) drawHalf(previous[i], true, 2.5f * scale);
+    } else if (changed) {
+      const float scale = progress * 2.0f - 1.0f;
+      const int flap_h = static_cast<int>((tile_h / 2) * scale);
+      s_draw->fillRect(x, cy, tile_w, flap_h, bottom_color);
+      if (flap_h > 0) drawHalf(current[i], false, 2.5f * scale);
+    }
+    s_draw->drawFastHLine(x, cy, tile_w, black);
+  }
+  if ((time_info->tm_sec % 2) == 0) {
+    s_draw->fillCircle(cx, cy - 22, 5, white);
+    s_draw->fillCircle(cx, cy + 22, 5, white);
+  }
+
+  if (radar::clockSecondHandSweepEnabled()) {
+    constexpr int second_dial_w = 50;
+    constexpr int second_step = 12;
+    constexpr unsigned long kRollDurationMs = 350;
+    const int second_x = first_x + 4 * tile_w + 2 * gap + colon_gap + 6;
+    const int second_value = time_info->tm_sec;
+    const unsigned long roll_elapsed = now - roll_started_ms;
+    const bool animate_seconds = rolling && roll_elapsed < kRollDurationMs;
+    const int offset = animate_seconds
+                           ? second_step - static_cast<int>(second_step * roll_elapsed /
+                                                            kRollDurationMs)
+                           : 0;
+    s_draw->fillRoundRect(second_x, top, second_dial_w, tile_h, 6, bottom_color);
+    s_draw->drawRoundRect(second_x, top, second_dial_w, tile_h, 6, top_color);
+    s_draw->setClipRect(second_x + 1, top + 1, second_dial_w - 2, tile_h - 2);
+    displayFontSetBitmap(*s_draw, &fonts::FreeSansBold12pt7b);
+    s_draw->setTextSize(1);
+    s_draw->setTextColor(white);
+    for (int relative = -8; relative <= 8; ++relative) {
+      const int value = (second_value + relative + 60) % 60;
+      const int y = cy - relative * second_step - offset;
+      if (value % 10 == 0) {
+        char label[3];
+        snprintf(label, sizeof(label), "%02d", value);
+        s_draw->drawString(label, second_x + second_dial_w / 2, y);
+      } else {
+        s_draw->fillCircle(second_x + second_dial_w / 2, y, 2, white);
+      }
+    }
+    s_draw->clearClipRect();
+    s_draw->drawFastHLine(second_x + 2, cy, 5, white);
+    s_draw->drawFastHLine(second_x + second_dial_w - 7, cy, 5, white);
+  }
+  if (radar::alarmEnabled()) {
+    char alarm_time[20];
+    formatHhMmLabel(radar::alarmTime(), radar::clockUse24HourFormat(),
+                    alarm_time, sizeof(alarm_time));
+    char alarm_label[32];
+    snprintf(alarm_label, sizeof(alarm_label), "ALARM %s",
+             alarm_time[0] != '\0' ? alarm_time : "--");
+    displayFontSetBitmap(*s_draw, &fonts::FreeSansBold12pt7b);
+    s_draw->setTextSize(1);
+    s_draw->setTextColor(tft.color565(255, 170, 60), black);
+    s_draw->drawString(alarm_label, cx, cy - 125);
+  }
+  if (!radar::clockUse24HourFormat()) {
+    displayFontSetBitmap(*s_draw, &fonts::FreeSansBold12pt7b);
+    s_draw->setTextSize(1);
+    s_draw->setTextColor(white, black);
+    s_draw->drawString(hour24 >= 12 ? "PM" : "AM", cx, cy + 112);
+  }
+  s_draw->setTextSize(1);
+  s_draw->setTextDatum(textdatum_t::top_left);
+}
+
 void drawDigitalClockFace(int cx, int cy, int radius, time_t localTime,
                           size_t aircraft_count) {
   const DrawScope scope(*s_draw);
@@ -2380,25 +2560,6 @@ void drawDigitalClockFace(int cx, int cy, int radius, time_t localTime,
     s_draw->drawLine(x, y - 9, x, y - 2, accent);          // down arrow shaft
     s_draw->drawLine(x, y - 2, x - 3, y - 5, accent);      // down arrow head
     s_draw->drawLine(x, y - 2, x + 3, y - 5, accent);
-  };
-
-  // Converts a stored 24-hour "HH:MM" preference string to the clock's display format.
-  auto formatHhMmLabel = [&](const char* hhmm, bool use_24h, char* out, size_t out_len) {
-    out[0] = '\0';
-    int h = 0;
-    int m = 0;
-    if (hhmm == nullptr || sscanf(hhmm, "%d:%d", &h, &m) != 2) {
-      return;
-    }
-    if (use_24h) {
-      snprintf(out, out_len, "%02d:%02d", h, m);
-    } else {
-      int h12 = h % 12;
-      if (h12 == 0) {
-        h12 = 12;
-      }
-      snprintf(out, out_len, "%d:%02d %s", h12, m, (h >= 12) ? "PM" : "AM");
-    }
   };
 
   const bool use_24_hour = radar::clockUse24HourFormat();
@@ -2724,27 +2885,43 @@ bool findAircraftAtPoint(int x, int y, services::adsb::Aircraft* selected) {
   const float draw_max_km = radar::fetchRadiusKm();
 
   AircraftDrawItem items[services::adsb::kMaxAircraft];
+  AircraftDrawItem emergency_items[services::adsb::kMaxAircraft];
+  radar::AircraftMarkerBounds markers[services::adsb::kMaxAircraft];
   size_t draw_count = 0;
+  size_t emergency_count = 0;
+  size_t marker_count = 0;
   for (size_t i = 0; i < n; ++i) {
     float dx_km = 0.0f;
     float dy_km = 0.0f;
     float dist_km = 0.0f;
     offsetKmFromCenter(planes[i].lat, planes[i].lon, &dx_km, &dy_km, &dist_km);
-    if (dist_km > draw_max_km || !isInsideOuterRingKm(dist_km)) {
+    if (dist_km > draw_max_km) {
       continue;
     }
 
     int px = 0;
     int py = 0;
+    if (!isInsideOuterRingKm(dist_km)) {
+      if (beyondRingEdgeDotFromLatLon(planes[i].lat, planes[i].lon, &px, &py)) {
+        markers[marker_count++] = {px, py,
+                                   radar::kBeyondRingDotRadiusPx + radar::scalePx(3)};
+      }
+      continue;
+    }
     latLonToScreen(planes[i].lat, planes[i].lon, &px, &py);
-    items[draw_count].index = i;
-    items[draw_count].x = px;
-    items[draw_count].y = py;
-    items[draw_count].dist_sq = distSqFromCenter(px, py);
-    ++draw_count;
+    const bool is_emergency = isEmergencySquawk(planes[i].squawk) ||
+                              isTestEmergency(planes[i].hex);
+    markers[marker_count++] = aircraftMarkerBounds(px, py, is_emergency);
+    AircraftDrawItem& item = is_emergency ? emergency_items[emergency_count++] :
+                                            items[draw_count++];
+    item.index = i;
+    item.x = px;
+    item.y = py;
+    item.dist_sq = distSqFromCenter(px, py);
   }
 
   sortDrawItemsLowAltFirst(items, draw_count, planes);
+  sortDrawItemsLowAltFirst(emergency_items, emergency_count, planes);
   TagPlacement placed_tags[services::adsb::kMaxAircraft];
   size_t placed_tag_count = 0;
   {
@@ -2753,11 +2930,25 @@ bool findAircraftAtPoint(int x, int y, services::adsb::Aircraft* selected) {
       const size_t i = items[d].index;
       TagPlacement placement{};
       chooseTagPlacement(items[d].x, items[d].y, planes[i], i, placed_tags,
-                         placed_tag_count, &placement);
+                         placed_tag_count, markers, marker_count, &placement);
       placed_tags[placed_tag_count] = placement;
       ++placed_tag_count;
     }
-    optimizeTagPlacements(placed_tags, 0, placed_tag_count, planes);
+    optimizeTagPlacements(placed_tags, 0, placed_tag_count, planes, markers, marker_count);
+    if (emergency_count > 0 && shouldBlinkEmergencyTag()) {
+      const size_t first_emergency_tag = placed_tag_count;
+      s_tag_scale = 1.25f;
+      for (size_t d = 0; d < emergency_count; ++d) {
+        const size_t i = emergency_items[d].index;
+        TagPlacement placement{};
+        chooseTagPlacement(emergency_items[d].x, emergency_items[d].y, planes[i], i,
+                           placed_tags, placed_tag_count, markers, marker_count, &placement);
+        placed_tags[placed_tag_count++] = placement;
+      }
+      optimizeTagPlacements(placed_tags, first_emergency_tag, placed_tag_count, planes,
+                            markers, marker_count);
+      s_tag_scale = 1.0f;
+    }
   }
 
   int32_t best_alt_ft = INT32_MIN;
@@ -3049,8 +3240,8 @@ void drawAircraftDetail() {
   const bool has_good_route = !is_local_vfr &&
                               s_selected_aircraft.dep_icao[0] != '\0' &&
                               s_selected_aircraft.dest_icao[0] != '\0' &&
-                  s_selected_aircraft.route_quality ==
-                    services::adsb::RouteQuality::kConfirmed;
+                              s_selected_aircraft.route_quality ==
+                                  services::adsb::RouteQuality::kConfirmed;
   const char* pos_left_label = has_good_route ? "DEP" : "LAT";
   const char* pos_left_value = has_good_route ? dep_icao : lat_buf;
   const char* pos_right_label = has_good_route ? "DEST" : "LON";
@@ -3597,7 +3788,7 @@ void renderFrame() {
     s_show_clock_mode = true;
     if (ensureClockBgSprite()) {
       if (s_clock_bg_dirty) {
-        if (radar::clockDigitalModeEnabled()) {
+        if (radar::effectiveClockStyle() != radar::ClockStyle::kAnalog) {
           drawDigitalClockBackgroundFace(s_clock_bg);
         } else {
           drawClockBackgroundFace(s_clock_bg, radar::kCenterX, radar::kCenterY,
@@ -3608,7 +3799,7 @@ void renderFrame() {
       s_frame.pushImage(0, 0, radar::kSize, radar::kSize,
                         s_clock_bg.getBuffer());
     } else {
-      if (radar::clockDigitalModeEnabled()) {
+      if (radar::effectiveClockStyle() != radar::ClockStyle::kAnalog) {
         drawDigitalClockBackgroundFace(s_frame);
       } else {
         drawClockBackgroundFace(s_frame, radar::kCenterX, radar::kCenterY,
@@ -3625,7 +3816,9 @@ void renderFrame() {
     
     {
       const DrawScope scope(s_frame);
-      if (radar::clockDigitalModeEnabled()) {
+      if (radar::effectiveClockStyle() == radar::ClockStyle::kFlip) {
+        drawFlipClockFace(radar::kCenterX, radar::kCenterY, local_time);
+      } else if (radar::clockDigitalModeEnabled()) {
         drawDigitalClockFace(radar::kCenterX, radar::kCenterY,
                              radar::kGridOuterRadius, local_time, 0);
       } else {
@@ -3668,7 +3861,7 @@ void renderFrame() {
 
     if (ensureClockBgSprite()) {
       if (s_clock_bg_dirty) {
-        if (radar::clockDigitalModeEnabled()) {
+        if (radar::effectiveClockStyle() != radar::ClockStyle::kAnalog) {
           drawDigitalClockBackgroundFace(s_clock_bg);
         } else {
           drawClockBackgroundFace(s_clock_bg, radar::kCenterX, radar::kCenterY,
@@ -3679,7 +3872,7 @@ void renderFrame() {
       s_frame.pushImage(0, 0, radar::kSize, radar::kSize,
                         s_clock_bg.getBuffer());
     } else {
-      if (radar::clockDigitalModeEnabled()) {
+      if (radar::effectiveClockStyle() != radar::ClockStyle::kAnalog) {
         drawDigitalClockBackgroundFace(s_frame);
       } else {
         drawClockBackgroundFace(s_frame, radar::kCenterX, radar::kCenterY,
@@ -3696,13 +3889,18 @@ void renderFrame() {
     
     {
       const DrawScope scope(s_frame);
-      if (radar::clockDigitalModeEnabled()) {
+      if (radar::effectiveClockStyle() == radar::ClockStyle::kFlip) {
+        drawFlipClockFace(radar::kCenterX, radar::kCenterY, local_time);
+      } else if (radar::clockDigitalModeEnabled()) {
         drawDigitalClockFace(radar::kCenterX, radar::kCenterY,
                              radar::kGridOuterRadius, local_time,
                              aircraft_count);
       } else {
         drawClockFace(radar::kCenterX, radar::kCenterY, radar::kGridOuterRadius,
                       local_time, tick_second, aircraft_count);
+      }
+      if (!radar::clockOnlyModeEnabled()) {
+        drawAdsbFeedNotice(true);
       }
       drawAlarmTouchOverlay();
     }
@@ -3795,6 +3993,7 @@ void radarDisplayDraw() {
   }
 
   // Fallback when the sprite can't be allocated: draw straight to the panel.
+  updateAlarmBuzzer();
   const DrawScope scope(tft);
   const unsigned long now_ms = millis();
   size_t aircraft_count = 0;
@@ -3819,9 +4018,10 @@ void radarDisplayDraw() {
   const bool show_clock = clock_only_mode ||
                           (display_mode == radar::DisplayMode::kAuto &&
                            (!aircraft_recently_seen || minute_clock_window));
+  s_show_clock_mode = show_clock;
 
   if (show_clock) {
-    if (radar::clockDigitalModeEnabled()) {
+    if (radar::effectiveClockStyle() != radar::ClockStyle::kAnalog) {
       drawDigitalClockBackgroundFace(tft);
     } else {
       drawClockBackgroundFace(tft, radar::kCenterX, radar::kCenterY,
@@ -3832,13 +4032,18 @@ void radarDisplayDraw() {
     if (tick_second) {
       last_second = local_time;
     }
-    if (radar::clockDigitalModeEnabled()) {
+    if (radar::effectiveClockStyle() == radar::ClockStyle::kFlip) {
+      drawFlipClockFace(radar::kCenterX, radar::kCenterY, local_time);
+    } else if (radar::clockDigitalModeEnabled()) {
       drawDigitalClockFace(radar::kCenterX, radar::kCenterY,
                            radar::kGridOuterRadius, local_time,
                            aircraft_count);
     } else {
       drawClockFace(radar::kCenterX, radar::kCenterY, radar::kGridOuterRadius,
                     local_time, tick_second, aircraft_count);
+    }
+    if (!radar::clockOnlyModeEnabled()) {
+      drawAdsbFeedNotice(true);
     }
     drawAlarmTouchOverlay();
   } else {

@@ -25,6 +25,7 @@ const radarSettings = {
   clockWindowSec: 0,
   clockSweep: true,
   clockDigital: false,
+  clockFlip: false,
   clock24Hour: true,
   tempUnit: "F",
   radarSweep: true,
@@ -107,6 +108,7 @@ function buildRadarPostBody() {
     clockWindowSec: radarSettings.clockWindowSec,
     clockSweep: radarSettings.clockSweep,
     clockDigital: radarSettings.clockDigital,
+    clockFlip: radarSettings.clockFlip,
     clock24Hour: radarSettings.clock24Hour,
     tempUnit: radarSettings.tempUnit,
     radarSweep: radarSettings.radarSweep,
@@ -138,6 +140,7 @@ async function loadRadarSettings() {
   radarSettings.clockWindowSec = Number(d.clockWindowSec || 0);
   radarSettings.clockSweep = (d.clockSweep !== false);
   radarSettings.clockDigital = !!d.clockDigital;
+  radarSettings.clockFlip = !!d.clockFlip;
   radarSettings.clock24Hour = (d.clock24Hour !== false);
   radarSettings.tempUnit = d.tempUnit || "F";
   radarSettings.radarSweep = (d.radarSweep !== false);
@@ -317,6 +320,7 @@ async function loadHistory() {
       radarSettings.clockWindowSec = Number(radar.clockWindowSec || 0);
       radarSettings.clockSweep = (radar.clockSweep !== false);
       radarSettings.clockDigital = !!radar.clockDigital;
+      radarSettings.clockFlip = !!radar.clockFlip;
       radarSettings.clock24Hour = (radar.clock24Hour !== false);
       radarSettings.tempUnit = radar.tempUnit || "F";
       radarSettings.radarSweep = (radar.radarSweep !== false);

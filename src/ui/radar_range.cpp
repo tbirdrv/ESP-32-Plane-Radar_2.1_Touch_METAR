@@ -6,6 +6,7 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cmath>
 #include <cstdio>
@@ -28,6 +29,7 @@ constexpr char kPrefsDisplayModeKey[] = "displayMode";
 constexpr char kPrefsStartupModeKey[] = "startupMode";
 constexpr char kPrefsClockSweepKey[] = "clkSweep";
 constexpr char kPrefsClockDigitalKey[] = "clkDigital";
+constexpr char kPrefsClockFlipKey[] = "clkFlip";
 constexpr char kPrefsClock24hKey[] = "clk24h";
 constexpr char kPrefsRadarSweepKey[] = "rSweep";
 constexpr char kPrefsBuzzerKey[] = "buzzer";
@@ -63,12 +65,15 @@ bool s_show_runways = true;
 bool s_show_ground_aircraft = config::kAdsbShowGroundAircraft;
 uint8_t s_clock_minute_window_sec = kDefaultClockMinuteWindowSec;
 bool s_lan_portal_enabled = kDefaultLanPortalEnabled;
-bool s_clock_only_enabled = kDefaultClockOnlyEnabled;
+std::atomic<bool> s_clock_only_enabled{kDefaultClockOnlyEnabled};
 bool s_radar_only_enabled = kDefaultRadarOnlyEnabled;
 bool s_startup_mode_enabled = kDefaultStartupModeEnabled;
 DisplayMode s_display_mode = DisplayMode::kAuto;
 bool s_clock_second_sweep_enabled = kDefaultClockSecondSweepEnabled;
 bool s_clock_digital_enabled = kDefaultClockDigitalEnabled;
+bool s_clock_flip_enabled = false;
+bool s_swipe_clock_style_active = false;
+ClockStyle s_swipe_clock_style = ClockStyle::kAnalog;
 bool s_clock_use_24h = kDefaultClockUse24Hour;
 bool s_radar_sweep_enabled = kDefaultRadarSweepEnabled;
 bool s_buzzer_enabled = kDefaultBuzzerEnabled;
@@ -154,14 +159,6 @@ void saveClockSecondSweepMode() {
   s_prefs.end();
 }
 
-void saveClockDigitalMode() {
-  if (!s_prefs.begin(kPrefsNamespace, false)) {
-    return;
-  }
-  s_prefs.putBool(kPrefsClockDigitalKey, s_clock_digital_enabled);
-  s_prefs.end();
-}
-
 void saveClock24HourMode() {
   if (!s_prefs.begin(kPrefsNamespace, false)) {
     return;
@@ -243,10 +240,12 @@ void rangeInit() {
     } else {
       s_display_mode = DisplayMode::kAuto;
     }
+    s_clock_only_enabled = s_display_mode == DisplayMode::kClock;
     s_clock_second_sweep_enabled =
         s_prefs.getBool(kPrefsClockSweepKey, kDefaultClockSecondSweepEnabled);
     s_clock_digital_enabled =
       s_prefs.getBool(kPrefsClockDigitalKey, kDefaultClockDigitalEnabled);
+    s_clock_flip_enabled = s_prefs.getBool(kPrefsClockFlipKey, false);
     s_clock_use_24h =
       s_prefs.getBool(kPrefsClock24hKey, kDefaultClockUse24Hour);
     s_radar_sweep_enabled =
@@ -292,17 +291,43 @@ uint8_t clockMinuteWindowSec() { return s_clock_minute_window_sec; }
 
 bool lanPortalEnabled() { return s_lan_portal_enabled; }
 
-bool clockOnlyModeEnabled() { return s_clock_only_enabled; }
+bool clockOnlyModeEnabled() { return s_clock_only_enabled.load(); }
 
 bool radarOnlyModeEnabled() { return s_radar_only_enabled; }
 
 bool clockSecondHandSweepEnabled() { return s_clock_second_sweep_enabled; }
 
-bool clockDigitalModeEnabled() { return s_clock_digital_enabled; }
+ClockStyle clockStyle() {
+  return s_clock_flip_enabled ? ClockStyle::kFlip
+                              : s_clock_digital_enabled ? ClockStyle::kDigital
+                                                        : ClockStyle::kAnalog;
+}
+
+ClockStyle effectiveClockStyle() {
+  return s_swipe_clock_style_active ? s_swipe_clock_style : clockStyle();
+}
+
+bool clockDigitalModeEnabled() { return effectiveClockStyle() == ClockStyle::kDigital; }
+
+void setClockStyle(ClockStyle style) {
+  s_clock_digital_enabled = style == ClockStyle::kDigital;
+  s_clock_flip_enabled = style == ClockStyle::kFlip;
+  s_swipe_clock_style_active = false;
+  if (!s_prefs.begin(kPrefsNamespace, false)) {
+    return;
+  }
+  s_prefs.putBool(kPrefsClockDigitalKey, s_clock_digital_enabled);
+  s_prefs.putBool(kPrefsClockFlipKey, s_clock_flip_enabled);
+  s_prefs.end();
+}
+
+void setSwipeClockStyle(ClockStyle style) {
+  s_swipe_clock_style = style;
+  s_swipe_clock_style_active = true;
+}
 
 void setClockDigitalModeEnabled(bool enabled) {
-  s_clock_digital_enabled = enabled;
-  saveClockDigitalMode();
+  setClockStyle(enabled ? ClockStyle::kDigital : ClockStyle::kAnalog);
 }
 
 bool clockUse24HourFormat() { return s_clock_use_24h; }
@@ -372,7 +397,10 @@ void setSwipeDisplayOverride(DisplayMode mode) {
   s_swipe_override_mode = mode;
 }
 
-void clearSwipeDisplayOverride() { s_swipe_override_active = false; }
+void clearSwipeDisplayOverride() {
+  s_swipe_override_active = false;
+  s_swipe_clock_style_active = false;
+}
 
 bool hasSwipeDisplayOverride() { return s_swipe_override_active; }
 

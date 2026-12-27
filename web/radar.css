@@ -102,6 +102,15 @@ label.chk input { width: auto; }
   white-space: nowrap;
 }
 
+#radar-form fieldset {
+  min-width: 0;
+}
+
+#radar-form .inline-row {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
 button {
   margin-top: 16px;
   padding: 10px 18px;

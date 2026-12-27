@@ -423,6 +423,14 @@ function troubleshootSummary(stats) {
   const emptyStreak = adsb.consecutive_empty_responses || 0;
   const tracked = adsb.currently_tracked || 0;
 
+  if (adsb.aircraft_snapshot_stale) {
+    return {
+      tone: "warn",
+      title: "Aircraft data is stale.",
+      detail: `The last usable response was ${adsb.aircraft_snapshot_age_sec} seconds ago. Displayed aircraft positions may have changed.`
+    };
+  }
+
   if (activeFailures >= 2 && (adsb.last_aircraft_count || 0) === 0) {
     return {
       tone: "bad",
@@ -482,6 +490,7 @@ function renderAdsbTroubleshooting(stats, radar) {
       `<dt>Last Aircraft Count</dt><dd>${adsb.last_aircraft_count || 0}</dd>` +
       `<dt>Unique Aircraft Seen Since Boot</dt><dd>${adsb.total_aircraft_tracked_since_boot || 0}</dd>` +
       `<dt>Currently Tracked</dt><dd>${adsb.currently_tracked || 0}</dd>` +
+      `<dt>Last Usable Aircraft Data</dt><dd>${adsb.has_aircraft_snapshot ? `${adsb.aircraft_snapshot_age_sec}s ago${adsb.aircraft_snapshot_stale ? " (stale)" : ""}` : "never"}</dd>` +
       `<dt>Empty Replies</dt><dd>${adsb.successful_empty_responses || 0} total / ${adsb.consecutive_empty_responses || 0} in a row</dd>` +
       `<dt>Active Failure Streak</dt><dd>${adsb.consecutive_fetch_failures || 0}</dd>` +
       `<dt>Last Non-Empty Reply</dt><dd>${formatSinceBootTimestampAgo(adsb.last_nonempty_response_ms, stats.uptime_sec)}</dd>` +

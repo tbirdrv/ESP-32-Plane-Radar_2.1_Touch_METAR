@@ -1,4 +1,5 @@
 #include "services/flight_history.h"
+#include "services/flight_history_format.h"
 
 #include <Arduino.h>
 #include <LittleFS.h>
@@ -42,48 +43,9 @@ struct ActiveSession {
   FlightHistoryRecord record = {};
 };
 
-#pragma pack(push, 1)
-struct FlightHistoryRecordV1 {
-  uint32_t first_seen_unix;
-  uint32_t last_seen_unix;
-  uint16_t sightings;
-  uint16_t track_samples;
-  uint16_t max_speed_x10;
-  uint16_t min_range_dm;
-  uint16_t first_bearing_deg10;
-  uint16_t last_bearing_deg10;
-  uint16_t total_turn_deg10;
-  int16_t first_track_deg10;
-  int16_t last_track_deg10;
-  int16_t max_abs_vert_rate_fpm;
-  int32_t max_alt_ft;
-  char hex[7];
-  char callsign[9];
-  char squawk[8];
-};
-
-// Format before the location_name field was added.
-struct FlightHistoryRecordV2 {
-  uint32_t first_seen_unix;
-  uint32_t last_seen_unix;
-  uint16_t sightings;
-  uint16_t track_samples;
-  uint16_t max_speed_x10;
-  uint16_t min_range_dm;
-  uint16_t first_bearing_deg10;
-  uint16_t last_bearing_deg10;
-  uint16_t total_turn_deg10;
-  int16_t first_track_deg10;
-  int16_t last_track_deg10;
-  int16_t max_abs_vert_rate_fpm;
-  int32_t max_alt_ft;
-  char hex[7];
-  char callsign[9];
-  char squawk[8];
-  char dep_icao[5];
-  char dest_icao[5];
-};
-#pragma pack(pop)
+using FlightHistoryRecordV1 = format::RecordV1;
+using FlightHistoryRecordV2 = format::RecordV2;
+using FlightHistoryRecordV3 = format::RecordV3;
 
 ActiveSession s_active[kMaxActiveSessions] = {};
 uint32_t s_last_prune_day = 0;
@@ -309,7 +271,7 @@ void flushPendingRecords() {
     struct tm tm_utc {};
     gmtime_r(&t, &tm_utc);
     char path[40];
-    snprintf(path, sizeof(path), "%s/%04d%02d%02d.bin", kRootDir,
+    snprintf(path, sizeof(path), "%s/%04d%02d%02d.v4.bin", kRootDir,
              tm_utc.tm_year + 1900, tm_utc.tm_mon + 1, tm_utc.tm_mday);
 
     File f = LittleFS.open(path, "a");
@@ -325,7 +287,7 @@ void flushPendingRecords() {
       struct tm tm_j {};
       gmtime_r(&tj, &tm_j);
       char path_j[40];
-      snprintf(path_j, sizeof(path_j), "%s/%04d%02d%02d.bin", kRootDir,
+      snprintf(path_j, sizeof(path_j), "%s/%04d%02d%02d.v4.bin", kRootDir,
                tm_j.tm_year + 1900, tm_j.tm_mon + 1, tm_j.tm_mday);
       if (strcmp(path_j, path) != 0) continue;
 
@@ -385,13 +347,27 @@ bool preserveRoutesFromFile(const char* path) {
 
   const size_t file_size = static_cast<size_t>(file.size());
   bool ok = true;
-  if (file_size % sizeof(FlightHistoryRecord) == 0) {
+  const format::Version version = format::classify(path, file_size);
+  if (version == format::Version::kInvalid && file_size != 0) {
+    PR_SERIAL.printf("[History] Unrecognized record format: %s\n", path);
+    file.close();
+    return false;
+  }
+  if (version == format::Version::kV4) {
     FlightHistoryRecord record = {};
     while (file.read(reinterpret_cast<uint8_t*>(&record), sizeof(record)) == sizeof(record)) {
+      format::discardRetiredProviderRoute(record);
       ok = services::adsb::preserveFlightHistoryRoute(
                record.callsign, record.dep_icao, record.dest_icao, record.last_seen_unix) && ok;
     }
-  } else if (file_size % sizeof(FlightHistoryRecordV2) == 0) {
+  } else if (version == format::Version::kV3) {
+    FlightHistoryRecordV3 record = {};
+    while (file.read(reinterpret_cast<uint8_t*>(&record), sizeof(record)) == sizeof(record)) {
+      ok = services::adsb::preserveFlightHistoryRoute(
+               record.base.callsign, record.base.dep_icao, record.base.dest_icao,
+               record.base.last_seen_unix) && ok;
+    }
+  } else if (version == format::Version::kV2) {
     FlightHistoryRecordV2 record = {};
     while (file.read(reinterpret_cast<uint8_t*>(&record), sizeof(record)) == sizeof(record)) {
       ok = services::adsb::preserveFlightHistoryRoute(
@@ -443,7 +419,8 @@ void pruneOldFiles(uint32_t now_unix) {
     const char* basename = strrchr(name, '/');
     basename = basename == nullptr ? name : basename + 1;
     const size_t basename_len = strlen(basename);
-    if (basename_len != 12 || strcmp(basename + 8, ".bin") != 0) {
+    if (!((basename_len == 12 && strcmp(basename + 8, ".bin") == 0) ||
+          (basename_len == 15 && strcmp(basename + 8, ".v4.bin") == 0))) {
       file.close();
       continue;
     }
@@ -537,7 +514,9 @@ void expireSessions(uint32_t now_ms) {
 
 bool readOneRecord(File& file, FlightHistoryRecord& out) {
   const size_t n = file.read(reinterpret_cast<uint8_t*>(&out), sizeof(out));
-  return n == sizeof(out);
+  if (n != sizeof(out)) return false;
+  format::discardRetiredProviderRoute(out);
+  return true;
 }
 
 void convertRecordV1ToCurrent(const FlightHistoryRecordV1& in, FlightHistoryRecord* out) {
@@ -613,7 +592,8 @@ void loadRecordsFromDir(const char* root_dir,
       continue;
     }
 
-    if (file_size % sizeof(FlightHistoryRecord) == 0) {
+    const format::Version version = format::classify(name, file_size);
+    if (version == format::Version::kV4) {
       FlightHistoryRecord record = {};
       bool ok = readOneRecord(file, record);
       while (ok) {
@@ -623,7 +603,18 @@ void loadRecordsFromDir(const char* root_dir,
         }
         ok = readOneRecord(file, record);
       }
-    } else if (file_size % sizeof(FlightHistoryRecordV2) == 0) {
+    } else if (version == format::Version::kV3) {
+      FlightHistoryRecordV3 v3_record = {};
+      while (file.read(reinterpret_cast<uint8_t*>(&v3_record), sizeof(v3_record)) ==
+             sizeof(v3_record)) {
+        FlightHistoryRecord converted = {};
+        memcpy(&converted, &v3_record, sizeof(v3_record));
+        out.push_back(converted);
+        if (stats != nullptr) {
+          ++stats->record_count;
+        }
+      }
+    } else if (version == format::Version::kV2) {
       FlightHistoryRecordV2 v2_record = {};
       const size_t v2_size = sizeof(FlightHistoryRecordV2);
       while (file.read(reinterpret_cast<uint8_t*>(&v2_record), v2_size) == v2_size) {
@@ -634,7 +625,7 @@ void loadRecordsFromDir(const char* root_dir,
           ++stats->record_count;
         }
       }
-    } else if (file_size % sizeof(FlightHistoryRecordV1) == 0) {
+    } else if (version == format::Version::kV1) {
       FlightHistoryRecordV1 old_record = {};
       const size_t old_size = sizeof(FlightHistoryRecordV1);
       while (file.read(reinterpret_cast<uint8_t*>(&old_record), old_size) == old_size) {
@@ -645,6 +636,8 @@ void loadRecordsFromDir(const char* root_dir,
           ++stats->record_count;
         }
       }
+    } else {
+      PR_SERIAL.printf("[History] Unrecognized record format: %s\n", name);
     }
     file.close();
   }
@@ -753,7 +746,6 @@ bool lookupRecentRouteByCallsign(const char* callsign, char* dep_out, size_t dep
   if (last_seen_unix != nullptr) {
     *last_seen_unix = 0;
   }
-
   if (callsign == nullptr || callsign[0] == '\0') {
     return false;
   }

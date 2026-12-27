@@ -18,7 +18,11 @@ Firmware for a **Waveshare ESP32-S3-Touch-LCD-2.1** board with a **480×480 roun
 3. **History** — up-to-30-day flight-session log in the web portal
 4. **METAR display** — rotate through selected airport observations, or alternate them with radar
 
-After Wi‑Fi is saved, the device reconnects automatically; the radar runs in the main loop with periodic ADS-B updates (~5 s).
+After Wi‑Fi is saved, the device reconnects automatically; the radar runs in the main loop with speed-adaptive ADS-B updates.
+
+Departure/destination lookup uses cached routes and AirLabs. Confirmed routes have a white callsign underline; emergency underlines remain red. History from earlier firmware remains readable, but retired-provider routes are hidden without rewriting stored flight records. Route data is not for navigation or safety-critical use.
+
+Radar labels try to avoid covering aircraft symbols and keep a visible space between aircraft type and speed. Dense traffic can still force label overlaps.
 
 Configure METARs at `/metar` in the device portal: enter a reference ICAO airport, choose from the 30 nearest METAR stations or add any METAR-capable airport by ICAO, and select up to 20 airports. The device combines Iowa Environmental Mesonet (IEM) high-frequency, routine, and special ASOS reports with AviationWeather.gov reports, keeping the newest observation per airport; AviationWeather.gov fills gaps when IEM has no report. IEM's high-frequency data is limited to supported U.S. stations. METAR dwell is configurable from 3–30 seconds; radar dwell is 5–300 seconds. Automatic METAR fetches and failed-request retries wait at least five minutes. Saving settings and using the manual refresh button explicitly request an immediate update; if a request is already in progress, one follow-up is queued. Manual refresh shows a report counter and completion result. The portal lists each received raw METAR with its receipt time for the most recent 15 minutes; this bounded history is held in RAM and clears on reboot. On the round display, tap RADAR to temporarily center the radar on the current METAR station for the configured radar dwell, then return to the METAR cycle. Lower-edge controls also pause/resume, advance to the next airport, and open the display-mode menu.
 
@@ -29,6 +33,21 @@ On a METAR page, tap **WX** at 9 o'clock for that station's three-day Open-Meteo
 Weather requests may show a memory warning when internal heap is fragmented; try again later.
 
 ## Changelog
+
+### v2026-12.26.1 - 2026-12-26
+
+**Clock and display**
+
+- Added the Retro flip clock with animated hour and minute tiles, a blinking colon, optional rolling seconds dial, and enabled alarm time; choose it on `/radar` or from the touch menu and swipe cycle
+- Added a shared **Show seconds** setting for the flip clock and retained the analog sweep-hand behavior; the alarm can be muted or stopped with the existing touch controls
+- Fixed clock settings layout on narrow screens and corrected the digital clock description
+
+**ADS-B and flight history**
+
+- Pause ADS-B polling in Clock Only mode while continuing to poll in Auto, including its user-selected clock window
+- Adapt polling to aircraft speed, honor valid HTTP 429 retry delays, and show stale snapshot age when expected updates fail
+- Improve aircraft tag spacing and route-cache handling, and preserve compatibility with older flight-history records while hiding retired-provider routes
+- Refreshed the airport and runway dataset
 
 ### v2026-12.10.1 - 2026-12-10
 
@@ -355,10 +374,11 @@ During setup you can also hold BOOT at power-on to force a credential reset (sam
 | **Tap aircraft / edge dot** | Anywhere target is visible | Open aircraft data/detail page |
 | **Tap while detail open** | Anywhere | Close detail page and return to radar |
 | **Hold 500 ms** | **Center-dot area** | Change range preset (same sequence as BOOT short tap) |
-| **Hold 3 s** | **Upper half** of screen | Open display mode menu (**AUTO / ANALOG CLOCK / DIGITAL CLOCK / RADAR ONLY / SETTINGS**) |
+| **Hold 3 s** | **Upper half** of screen | Open display mode menu (**AUTO / ANALOG CLOCK / DIGITAL CLOCK / FLIP CLOCK / RADAR ONLY / SETTINGS**) |
 | **Hold 3 s** | **Lower half** of screen | Cycle brightness levels |
-| **Swipe left / right** | Anywhere | Cycle Radar → Briefing (METAR) → Locations → Analog clock → Digital clock → back to Radar (both directions travel the full circle) |
+| **Swipe left / right** | Anywhere | Cycle Radar → Briefing (METAR) → Locations → Analog clock → Digital clock → Flip clock → back to Radar (both directions travel the full circle) |
 | **Swipe up / down** | Digital clock screen | Toggle current conditions / 3-day forecast |
+| **Tap while alarm is sounding** | Upper / lower half | Mute / stop the alarm |
 
 Notes:
 
@@ -367,7 +387,7 @@ Notes:
 - Detail page auto-return is 10 s after opening.
 - After each range change, the range label briefly flashes white for visual feedback.
 - Swiping to another screen is temporary: it never changes your saved display mode, and auto-reverts back to it after 15 s of inactivity.
-- ADS-B tracking/logging keeps running no matter which screen (radar or clock) is currently shown.
+- ADS-B polling pauses in Clock Only mode, but continues in Auto even while its clock is visible. Night mode and the Wi-Fi setup portal also pause polling; an in-progress request may finish.
 
 ## Wi‑Fi setup portal
 
@@ -389,7 +409,7 @@ Notes:
 - The page supports **search, filter, sort, pagination, emergency highlighting, and clear-history**
 - Each record also captures which saved **location** was active when the flight was first seen
 - Retention is up to **30 days** in LittleFS; when history exceeds **75%** of the mounted data partition, the oldest daily files are pruned hourly to leave storage headroom
-- Before an old session file is removed, its callsign's DEP/DEST and last-seen timestamp are preserved in the persistent route cache (up to 400 callsigns, with 30-day retention)
+- Before an old session file is removed, its available callsign route and last-seen timestamp are preserved in the persistent route cache (up to 400 callsigns, with 30-day retention)
 
 The setup AP page and LAN config pages expose the same core radar settings, but they are implemented separately. mDNS hostname is `plane-radar` → **plane-radar.local** (`kPortalHostname` in `config.h`). Some clients resolve `.local` slowly; use the IP if needed.
 
@@ -403,8 +423,9 @@ The setup AP page and LAN config pages expose the same core radar settings, but 
 | **Display distances in miles** | Ring scale label in **mi** instead of **km** |
 | **Show airport runways** | Major-airport runway overlay on the radar (off to hide) |
 | **Show aircraft on the ground** | Include aircraft reported as `ground` in ADS-B results |
-| **Clock style** | Select **Analog** or **Digital** clock rendering |
-| **Use 24-hour format** | Digital clock time format toggle (digital mode only) |
+| **Clock style** | Select **Analog**, **Digital**, or **Retro flip** clock rendering. The flip clock has animated hour/minute flaps, a rolling seconds dial with ten-second labels, a blinking colon, and an alarm time when enabled. |
+| **Sweep second hand / Show seconds** | Enables the analog second-hand sweep or, for Retro flip, shows its seconds dial. The setting is shared between clock styles. |
+| **Use 24-hour format** | Time format toggle for Digital and Retro flip clocks |
 
 After a reset, the device reboots and shows the setup screen immediately (no “Connecting” loop on stale credentials).
 
@@ -458,10 +479,12 @@ As range decreases (or aircraft approach), targets move inward; beyond-ring dots
 
 - Source: `https://opendata.adsb.fi/api/v3/`
 - Fetch radius: `ui::radar::fetchRadiusKm()` — scales with the active preset to roughly the screen edge (so rim dots have data)
-- Poll interval: `kAdsbFetchIntervalMs` (5 s) in `config.h`
-- Poll interval fallback when no planes are cached: 10 s
+- Poll interval: 2–8 s based on the fastest tracked aircraft, targeting 0.25 nautical miles of movement between polls. Missing/invalid speed limits the interval to at most 5 s; no tracked aircraft uses 10 s.
+- Polling pauses in Clock Only and during night mode or Wi-Fi setup. In Auto, the user-selected clock window changes the display only; polling continues.
 - Ground aircraft hidden by default (`kAdsbShowGroundAircraft`)
 - Max tracked aircraft in memory: 32 (`kMaxAircraft`)
+- HTTP 429 responses honor a valid `Retry-After` delay; date-form headers require a synced clock. Missing or unusable headers and other failures use exponential backoff.
+- The last usable aircraft snapshot is retained on fetch failure. The radar and clock display its age as stale after 15 seconds when polling is expected; the device portal also reports the age.
 
 ### Flight history storage
 
@@ -485,7 +508,7 @@ Edit **`include/config.h`** for hardware and behavior:
 | BOOT | `kBootPin`, `kBootResetHoldMs`, `kBootTapMinMs` |
 | Display SPI | pins, `kDisplayInvert`, `kDisplayRgbOrder`, `kDisplaySpiWriteHz` |
 | Default location | `kDefaultRadarLat`, `kDefaultRadarLon` (until portal overrides) |
-| ADS-B | `kAdsbFetchIntervalMs`, `kAdsbShowGroundAircraft` |
+| ADS-B | Speed-adaptive polling in `services/adsb_polling.h`; `kAdsbShowGroundAircraft` |
 
 Range presets: `include/ui/radar_range.h` (`kRangePresets`).
 

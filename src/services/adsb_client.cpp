@@ -8,10 +8,12 @@
 
 #if defined(ESP32)
 #include <esp_heap_caps.h>
+#include <esp_timer.h>
 #endif
 
 #include <ArduinoJson.h>
 
+#include <algorithm>
 #include <cstring>
 #include <ctime>
 #include <cmath>
@@ -20,6 +22,7 @@
 
 #include "config.h"
 #include "data/large_airports.h"
+#include "services/adsb_retry.h"
 #include "services/flight_history.h"
 #include "services/persistent_storage.h"
 #include "services/time_sync.h"
@@ -109,8 +112,10 @@ bool s_airlabs_quota_loaded = false;
 uint32_t s_airlabs_month = 0;
 uint32_t s_airlabs_count = 0;
 
-void savePersistentRoute(const char* callsign, const char* dep, const char* dest,
-                         uint32_t updated_unix = 0);
+bool savePersistentRoute(const char* callsign, const char* dep, const char* dest,
+                         uint32_t updated_unix = 0,
+                         bool require_flush = false);
+bool flushPendingRouteLines();
 bool checkPersistentRouteCache(const Aircraft& ac, char* dep_out, size_t dep_len,
                                char* dest_out, size_t dest_len,
                                RouteQuality* quality_out);
@@ -305,7 +310,7 @@ bool routeFromAirlabsResponse(const JsonVariantConst& route_obj,
 Aircraft s_aircraft[kMaxAircraft];
 size_t s_aircraft_count = 0;
 PollFn s_poll_fn = nullptr;
-unsigned long s_next_fetch_allowed_ms = 0;
+uint64_t s_next_fetch_allowed_ms = 0;
 uint8_t s_consecutive_fetch_failures = 0;
 uint64_t s_total_payload_bytes = 0;
 uint32_t s_payload_buckets[60] = {0};
@@ -327,6 +332,8 @@ uint64_t s_boot_time_ms = 0;
 uint64_t s_last_nonempty_response_ms = 0;
 int32_t s_last_http_code = 0;
 char s_last_status_message[32] = "";
+bool s_has_aircraft_snapshot = false;
+uint64_t s_aircraft_snapshot_ms = 0;
 
 #if defined(ESP32)
 portMUX_TYPE s_aircraft_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -422,7 +429,11 @@ void pollNetwork() {
   }
 }
 
-void registerFetchFailure() {
+uint64_t monotonicMs() {
+  return static_cast<uint64_t>(esp_timer_get_time()) / 1000;
+}
+
+void registerFetchFailure(uint64_t retry_after_seconds = 0) {
   if (s_consecutive_fetch_failures < 6) {
     ++s_consecutive_fetch_failures;
   }
@@ -430,7 +441,9 @@ void registerFetchFailure() {
   if (backoff_ms > 30000UL) {
     backoff_ms = 30000UL;
   }
-  s_next_fetch_allowed_ms = millis() + backoff_ms;
+  const uint64_t now_ms = monotonicMs();
+  s_next_fetch_allowed_ms =
+      retry::failureDeadlineMs(now_ms, backoff_ms, retry_after_seconds);
 }
 
 void registerFetchSuccess() {
@@ -586,6 +599,7 @@ RouteQuality validateRouteDirection(const Aircraft& ac, const char* dep, const c
 }
 
 void copyAircraftIntoShared(const Aircraft* src, size_t count) {
+  const uint64_t snapshot_ms = monotonicMs();
 #if defined(ESP32)
   portENTER_CRITICAL(&s_aircraft_mux);
 #endif
@@ -594,6 +608,8 @@ void copyAircraftIntoShared(const Aircraft* src, size_t count) {
     s_aircraft[i] = src[i];
   }
   s_aircraft_count = capped_count;
+  s_aircraft_snapshot_ms = snapshot_ms;
+  s_has_aircraft_snapshot = true;
 #if defined(ESP32)
   portEXIT_CRITICAL(&s_aircraft_mux);
 #endif
@@ -683,17 +699,14 @@ bool pickTrackHeading(const JsonObject& plane, float* out) {
   return false;
 }
 
-float pickGroundSpeed(const JsonObject& plane) {
+float pickGroundSpeed(const JsonObject& plane, bool* valid) {
   float v = 0.0f;
-  if (readJsonFloat(plane, "gs", &v)) {
+  if (readJsonFloat(plane, "gs", &v) || readJsonFloat(plane, "tas", &v) ||
+      readJsonFloat(plane, "ias", &v)) {
+    *valid = std::isfinite(v) && v >= 0.0f;
     return v;
   }
-  if (readJsonFloat(plane, "tas", &v)) {
-    return v;
-  }
-  if (readJsonFloat(plane, "ias", &v)) {
-    return v;
-  }
+  *valid = false;
   return 0.0f;
 }
 
@@ -883,18 +896,17 @@ RouteQuality lookupAirlabsRoute(const Aircraft& ac,
   }
 
   const RouteQuality quality = validateRouteDirection(ac, dep_out, dest_out);
-  if (quality == RouteQuality::kConfirmed) {
-    PR_SERIAL.printf("adsb: airlabs [%s] parsed route: %s->%s\n", ac.callsign, dep_out, dest_out);
+  if (quality == RouteQuality::kConfirmed || quality == RouteQuality::kInvalid) {
+    if (!savePersistentRoute(ac.callsign, dep_out, dest_out, 0, true)) {
+      PR_SERIAL.printf("adsb: airlabs [%s] route could not be stored\n", ac.callsign);
+      dep_out[0] = '\0';
+      dest_out[0] = '\0';
+      cacheRoute(ac.hex, ac.callsign, "", "", RouteQuality::kError, kRouteErrorCacheTtlMs);
+      return RouteQuality::kError;
+    }
+    PR_SERIAL.printf("adsb: airlabs [%s] stored route: %s->%s (quality=%u)\n",
+                     ac.callsign, dep_out, dest_out, static_cast<unsigned>(quality));
     cacheRoute(ac.hex, ac.callsign, dep_out, dest_out, quality, kRouteCacheTtlMs);
-    savePersistentRoute(ac.callsign, dep_out, dest_out);
-    return quality;
-  }
-
-  if (quality == RouteQuality::kInvalid) {
-    PR_SERIAL.printf("adsb: airlabs [%s] invalid route direction: %s->%s (track=%.0f)\n",
-                  ac.callsign, dep_out, dest_out, ac.track_deg);
-    cacheRoute(ac.hex, ac.callsign, dep_out, dest_out, quality, kRouteCacheTtlMs);
-    savePersistentRoute(ac.callsign, dep_out, dest_out);
     return quality;
   }
 
@@ -957,26 +969,36 @@ size_t pickPersistedRouteSlotForInsert() {
   return oldest_slot;
 }
 
-void rewritePersistentRouteCacheFile() {
+bool rewritePersistentRouteCacheFile() {
   services::PersistentStorageLock lock;
   if (!LittleFS.begin(false)) {
-    return;
+    return false;
   }
-  File f = LittleFS.open(kRoutePersistentPath, "w");
+  constexpr char kTempPath[] = "/route_dd_cache.tmp";
+  File f = LittleFS.open(kTempPath, "w");
   if (!f) {
-    return;
+    return false;
   }
+  bool ok = true;
   for (size_t i = 0; i < kRoutePersistentMaxEntries; ++i) {
     if (!s_persisted_routes[i].valid) {
       continue;
     }
-    f.printf("%lu,%s,%s,%s\n",
-             static_cast<unsigned long>(s_persisted_routes[i].updated_unix),
-             s_persisted_routes[i].callsign,
-             s_persisted_routes[i].dep,
-             s_persisted_routes[i].dest);
+    char line[40];
+    const int length = snprintf(line, sizeof(line), "%lu,%s,%s,%s\n",
+                                static_cast<unsigned long>(s_persisted_routes[i].updated_unix),
+                                s_persisted_routes[i].callsign, s_persisted_routes[i].dep,
+                                s_persisted_routes[i].dest);
+    if (length <= 0 || static_cast<size_t>(length) >= sizeof(line) ||
+        f.write(reinterpret_cast<const uint8_t*>(line), length) != static_cast<size_t>(length)) {
+      ok = false;
+      break;
+    }
   }
   f.close();
+  if (ok) ok = LittleFS.rename(kTempPath, kRoutePersistentPath);
+  if (!ok) LittleFS.remove(kTempPath);
+  return ok;
 }
 
 void restorePersistentRouteCacheFromBackupIfPresent() {
@@ -1061,7 +1083,16 @@ void loadPersistentRouteCache() {
     const String unix_str = line.substring(0, p1);
     const String callsign = line.substring(p1 + 1, p2);
     const String dep = line.substring(p2 + 1, p3);
-    const String dest = line.substring(p3 + 1);
+    const int p4 = line.indexOf(',', p3 + 1);
+    const String dest = p4 < 0 ? line.substring(p3 + 1) : line.substring(p3 + 1, p4);
+    if (p4 >= 0) {
+      const String source = line.substring(p4 + 1);
+      if (source == "2") continue;
+      if (source != "0" && source != "1") {
+        PR_SERIAL.println("adsb: unrecognized cached route source");
+        continue;
+      }
+    }
 
     if (callsign.length() == 0 || dep.length() == 0 || dest.length() == 0) {
       continue;
@@ -1119,17 +1150,20 @@ bool flushPendingRouteLines() {
   s_last_route_flush_ms = millis();
 
   if (s_persisted_route_write_count >= kRoutePersistentRewriteEveryWrites) {
-    rewritePersistentRouteCacheFile();
-    s_persisted_route_write_count = 0;
+    if (rewritePersistentRouteCacheFile()) {
+      s_persisted_route_write_count = 0;
+    } else {
+      PR_SERIAL.println("adsb: could not compact route cache");
+    }
   }
   return true;
 }
 
-void savePersistentRoute(const char* callsign, const char* dep, const char* dest,
-                         uint32_t updated_unix) {
+bool savePersistentRoute(const char* callsign, const char* dep, const char* dest,
+                         uint32_t updated_unix, bool require_flush) {
   if (callsign == nullptr || dep == nullptr || dest == nullptr || callsign[0] == '\0' ||
       dep[0] == '\0' || dest[0] == '\0') {
-    return;
+    return false;
   }
 
   loadPersistentRouteCache();
@@ -1137,11 +1171,17 @@ void savePersistentRoute(const char* callsign, const char* dep, const char* dest
   int slot = findPersistedRouteSlot(callsign);
   if (slot >= 0 && updated_unix != 0 &&
       s_persisted_routes[slot].updated_unix >= updated_unix) {
-    return;
+    return true;
   }
   if (slot < 0) {
     slot = static_cast<int>(pickPersistedRouteSlotForInsert());
   }
+  const PersistedRouteEntry previous = s_persisted_routes[slot];
+  if (s_pending_route_count >= kMaxPendingRouteLines && !flushPendingRouteLines()) {
+    PR_SERIAL.println("adsb: could not flush route cache");
+    return false;
+  }
+  const size_t pending_before = s_pending_route_count;
 
   uint32_t now_unix = updated_unix != 0 ? updated_unix :
       static_cast<uint32_t>(timeSync_getUnixTime());
@@ -1156,9 +1196,6 @@ void savePersistentRoute(const char* callsign, const char* dep, const char* dest
   s_persisted_routes[slot].updated_unix = now_unix;
   s_persisted_routes[slot].valid = true;
 
-  if (s_pending_route_count >= kMaxPendingRouteLines) {
-    flushPendingRouteLines();
-  }
   if (s_pending_route_count < kMaxPendingRouteLines) {
     snprintf(s_pending_route_lines[s_pending_route_count],
              sizeof(s_pending_route_lines[0]), "%lu,%s,%s,%s\n",
@@ -1167,10 +1204,16 @@ void savePersistentRoute(const char* callsign, const char* dep, const char* dest
   }
 
   const unsigned long now_ms = millis();
-  if (s_last_route_flush_ms == 0 ||
+  if (require_flush || s_last_route_flush_ms == 0 ||
       now_ms - s_last_route_flush_ms >= kRouteFlushIntervalMs) {
-    flushPendingRouteLines();
+    if (!flushPendingRouteLines()) {
+      PR_SERIAL.println("adsb: could not save route cache");
+      s_persisted_routes[slot] = previous;
+      s_pending_route_count = pending_before;
+      return false;
+    }
   }
+  return true;
 }
 
 bool checkPersistentRouteCache(const Aircraft& ac, char* dep_out, size_t dep_len,
@@ -1220,8 +1263,7 @@ bool preserveFlightHistoryRoute(const char* callsign, const char* dep, const cha
       dep[0] == '\0' || dest[0] == '\0' || last_seen_unix == 0) {
     return true;
   }
-  savePersistentRoute(callsign, dep, dest, last_seen_unix);
-  return flushPendingRouteLines();
+  return savePersistentRoute(callsign, dep, dest, last_seen_unix, true);
 }
 
 void setPollFn(PollFn fn) { s_poll_fn = fn; }
@@ -1325,26 +1367,24 @@ void copyAircraftSnapshot(Aircraft* out, size_t max_count, size_t* out_count) {
   }
 }
 
-float maxGroundSpeedKnots() {
-  float max_knots = 0.0f;
+TrafficSpeedSummary trafficSpeedSummary() {
+  TrafficSpeedSummary summary;
 #if defined(ESP32)
   portENTER_CRITICAL(&s_aircraft_mux);
 #endif
   for (size_t i = 0; i < s_aircraft_count; ++i) {
-    if (s_aircraft[i].gs_knots > max_knots) {
-      max_knots = s_aircraft[i].gs_knots;
-    }
+    addTrafficSpeed(summary, s_aircraft[i].gs_knots, s_aircraft[i].gs_valid);
   }
 #if defined(ESP32)
   portEXIT_CRITICAL(&s_aircraft_mux);
 #endif
-  return max_knots;
+  return summary;
 }
 
 bool fetchUpdate(double center_lat, double center_lon, float fetch_radius_km) {
   const unsigned long now = millis();
   if (s_next_fetch_allowed_ms != 0 &&
-      static_cast<long>(now - s_next_fetch_allowed_ms) < 0) {
+      monotonicMs() < s_next_fetch_allowed_ms) {
     return false;
   }
 
@@ -1366,6 +1406,7 @@ bool fetchUpdate(double center_lat, double center_lon, float fetch_radius_km) {
   JsonDocument doc;
   bool parsed_ok = false;
   int last_code = HTTPC_ERROR_CONNECTION_REFUSED;
+  uint64_t retry_after_seconds = 0;
   char response_msg[32] = "";
   for (uint8_t attempt = 1; attempt <= kRequestRetryCount; ++attempt) {
     pollNetwork();
@@ -1417,8 +1458,21 @@ bool fetchUpdate(double center_lat, double center_lon, float fetch_radius_km) {
     http.setReuse(false);
     http.setConnectTimeout(kConnectAttemptMs);
     http.setTimeout(kRequestTimeoutMs);
+    const char* response_headers[] = {"Retry-After"};
+    http.collectHeaders(response_headers, 1);
     const int code = http.GET();
     last_code = code;
+    if (code == 429) {
+      const String retry_after = http.header("Retry-After");
+      if (retry::parse(retry_after.c_str(), timeSync_isSynced(),
+                       static_cast<uint64_t>(timeSync_getUnixTime()),
+                       &retry_after_seconds)) {
+        PR_SERIAL.printf("adsb: rate limited; Retry-After=%llu seconds\n",
+                         static_cast<unsigned long long>(retry_after_seconds));
+      } else {
+        PR_SERIAL.println("adsb: rate limited; Retry-After unavailable or clock unsynced, using backoff");
+      }
+    }
     if (code == HTTP_CODE_OK) {
       s_successful_http_responses++;
       JsonDocument filter;
@@ -1465,6 +1519,7 @@ bool fetchUpdate(double center_lat, double center_lon, float fetch_radius_km) {
       s_http_errors++;
     }
 
+    if (code == 429) break;
     if (attempt < kRequestRetryCount) {
       delay(kRetryDelayMs);
     }
@@ -1474,7 +1529,7 @@ bool fetchUpdate(double center_lat, double center_lon, float fetch_radius_km) {
     s_last_http_code = last_code;
     s_last_status_message[0] = '\0';
     PR_SERIAL.printf("adsb: HTTP %d\n", last_code);
-    registerFetchFailure();
+    registerFetchFailure(retry_after_seconds);
     return false;
   }
 
@@ -1507,7 +1562,7 @@ bool fetchUpdate(double center_lat, double center_lon, float fetch_radius_km) {
     next_aircraft[n].lon = plane["lon"].as<float>();
     next_aircraft[n].nose_deg = pickNoseHeading(plane);
     next_aircraft[n].track_valid = pickTrackHeading(plane, &next_aircraft[n].track_deg);
-    next_aircraft[n].gs_knots = pickGroundSpeed(plane);
+    next_aircraft[n].gs_knots = pickGroundSpeed(plane, &next_aircraft[n].gs_valid);
     next_aircraft[n].alt_ft = -1;
     next_aircraft[n].vert_rate_fpm = kInvalidVerticalRateFpm;
     next_aircraft[n].hex[0] = '\0';
@@ -1558,11 +1613,14 @@ bool fetchUpdate(double center_lat, double center_lon, float fetch_radius_km) {
             }
           }
 
-          if (next_aircraft[n].route_quality == RouteQuality::kUnknown) {
+          if (next_aircraft[n].route_quality == RouteQuality::kUnknown && hasAirlabsApiKey()) {
             s_last_route_lookup_ms = now;
             next_aircraft[n].route_quality = lookupAirlabsRoute(
                 next_aircraft[n], next_aircraft[n].dep_icao, sizeof(next_aircraft[n].dep_icao),
                 next_aircraft[n].dest_icao, sizeof(next_aircraft[n].dest_icao));
+          } else if (next_aircraft[n].route_quality == RouteQuality::kUnknown) {
+            cacheRoute(next_aircraft[n].hex, next_aircraft[n].callsign, "", "",
+                       RouteQuality::kUnknown, kRouteErrorCacheTtlMs);
           }
         }
       }
@@ -1604,7 +1662,18 @@ Stats getStats() {
   stats.protocol_errors = s_protocol_errors;
   stats.json_parse_errors = s_json_parse_errors;
   stats.last_aircraft_count = s_last_aircraft_count;
+#if defined(ESP32)
+  portENTER_CRITICAL(&s_aircraft_mux);
+#endif
   stats.currently_tracked = s_aircraft_count;
+  stats.has_aircraft_snapshot = s_has_aircraft_snapshot;
+  const uint64_t snapshot_ms = s_aircraft_snapshot_ms;
+#if defined(ESP32)
+  portEXIT_CRITICAL(&s_aircraft_mux);
+#endif
+  if (stats.has_aircraft_snapshot) {
+    stats.aircraft_snapshot_age_sec = (monotonicMs() - snapshot_ms) / 1000;
+  }
   stats.total_aircraft_tracked_since_boot = s_total_aircraft_tracked_since_boot;
   stats.boot_time_ms = (s_boot_time_ms == 0) ? millis() : millis() - s_boot_time_ms;
   stats.last_nonempty_response_ms = s_last_nonempty_response_ms;
@@ -1615,79 +1684,5 @@ Stats getStats() {
 }
 
 uint32_t payloadBytesPerHour() { return rollingPayloadBytesLastHour(); }
-
-// Called from main loop. Does at most one AirLabs route lookup, throttled by kRouteLookupThrottleMs.
-void tickRouteUpdates() {
-  if (!config::kEnableRouteLookups) return;  // Feature flag in config.h
-  if (WiFi.status() != WL_CONNECTED) return;
-
-  // Throttle lookups to avoid UI stalls: one lookup per kRouteLookupThrottleMs
-  const unsigned long now_ms = millis();
-  if (s_last_route_lookup_ms != 0 &&
-      static_cast<long>(now_ms - s_last_route_lookup_ms) < static_cast<long>(kRouteLookupThrottleMs)) {
-    return;
-  }
-
-  for (size_t i = 0; i < s_aircraft_count; ++i) {
-    if (s_aircraft[i].hex[0] == '\0') continue;
-    if (s_aircraft[i].callsign[0] == '\0') continue;  // Need callsign for route lookup
-    if (strcmp(s_aircraft[i].squawk, "1200") == 0) continue;
-    if (!s_aircraft[i].track_valid) continue;
-    if (s_aircraft[i].gs_knots < 100.0f) continue;
-    if (s_aircraft[i].route_quality == RouteQuality::kConfirmed) continue;
-    // Cache hit (positive or negative) — only promote valid origin/destination pairs.
-    RouteQuality cached_quality = RouteQuality::kUnknown;
-    if (checkRouteCache(s_aircraft[i].hex, s_aircraft[i].callsign,
-                        s_aircraft[i].dep_icao, sizeof(s_aircraft[i].dep_icao),
-                        s_aircraft[i].dest_icao, sizeof(s_aircraft[i].dest_icao),
-                        &cached_quality)) {
-      s_aircraft[i].route_quality = cached_quality;
-      if (cached_quality == RouteQuality::kConfirmed) {
-        PR_SERIAL.printf("adsb: [%s] route: %s->%s (cached)\n",
-                      s_aircraft[i].callsign, s_aircraft[i].dep_icao, s_aircraft[i].dest_icao);
-      } else if (cached_quality == RouteQuality::kInvalid) {
-        PR_SERIAL.printf("adsb: [%s] route invalid (cached): %s->%s\n",
-                      s_aircraft[i].callsign, s_aircraft[i].dep_icao, s_aircraft[i].dest_icao);
-      }
-      continue;
-    }
-
-    RouteQuality persisted_quality = RouteQuality::kUnknown;
-    if (checkPersistentRouteCache(s_aircraft[i],
-                                  s_aircraft[i].dep_icao, sizeof(s_aircraft[i].dep_icao),
-                                  s_aircraft[i].dest_icao, sizeof(s_aircraft[i].dest_icao),
-                                  &persisted_quality)) {
-      s_aircraft[i].route_quality = persisted_quality;
-      cacheRoute(s_aircraft[i].hex, s_aircraft[i].callsign,
-                 s_aircraft[i].dep_icao, s_aircraft[i].dest_icao,
-                 persisted_quality, kRouteCacheTtlMs);
-      continue;
-    }
-
-    uint32_t hist_last_seen = 0;
-    if (services::flight_history::lookupRecentRouteByCallsign(
-            s_aircraft[i].callsign,
-            s_aircraft[i].dep_icao, sizeof(s_aircraft[i].dep_icao),
-            s_aircraft[i].dest_icao, sizeof(s_aircraft[i].dest_icao),
-            &hist_last_seen)) {
-      const RouteQuality hist_quality = validateRouteDirection(
-          s_aircraft[i], s_aircraft[i].dep_icao, s_aircraft[i].dest_icao);
-      if (hist_quality == RouteQuality::kConfirmed || hist_quality == RouteQuality::kInvalid) {
-        s_aircraft[i].route_quality = hist_quality;
-        cacheRoute(s_aircraft[i].hex, s_aircraft[i].callsign,
-                   s_aircraft[i].dep_icao, s_aircraft[i].dest_icao,
-                   hist_quality, kRouteCacheTtlMs);
-        continue;
-      }
-    }
-
-    // One live API call at a time; later cycles handle remaining uncached aircraft.
-    s_last_route_lookup_ms = now_ms;
-    s_aircraft[i].route_quality = lookupAirlabsRoute(
-        s_aircraft[i], s_aircraft[i].dep_icao, sizeof(s_aircraft[i].dep_icao),
-        s_aircraft[i].dest_icao, sizeof(s_aircraft[i].dest_icao));
-    return;
-  }
-}
 
 }  // namespace services::adsb

@@ -55,13 +55,14 @@
         
         <div class="inline-row">
           <label class="chk"><input type="radio" name="displayMode" id="modeClock" value="clock"> Clock only</label>
-          <label class="chk"><input type="checkbox" id="clockSweep"> Sweep second hand</label>
+          <label class="chk"><input type="checkbox" id="clockSweep"> <span id="clockSweepText">Sweep second hand</span></label>
         </div>
 
         <label for="clockStyleAnalog">Clock style</label>
         <div class="inline-row">
           <label class="chk"><input type="radio" name="clockStyle" id="clockStyleAnalog" value="analog"> Analog</label>
-          <label class="chk"><input type="radio" name="clockStyle" id="clockStyleDigital" value="digital"> Digital (HH:MM:SS)</label>
+          <label class="chk"><input type="radio" name="clockStyle" id="clockStyleDigital" value="digital"> Digital</label>
+          <label class="chk"><input type="radio" name="clockStyle" id="clockStyleFlip" value="flip"> Retro flip</label>
           <label class="chk" id="clock24HourLabel"><input type="checkbox" id="clock24Hour"> Use 24-hour format</label>
         </div>
 
@@ -70,7 +71,7 @@
           <option value="F">Fahrenheit</option>
           <option value="C">Celsius</option>
         </select>
-        <p class="muted">Digital clock shows the current location temperature above the time.</p>
+        <p class="muted">Digital clock shows the day, date, current location temperature, sunrise, and sunset below the time.</p>
         
         <div class="inline-row">
           <label class="chk"><input type="radio" name="displayMode" id="modeRadar" value="radar"> Radar only</label>

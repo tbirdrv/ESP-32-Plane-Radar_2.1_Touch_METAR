@@ -833,7 +833,8 @@ void handleGetRadar() {
       display_mode == ui::radar::DisplayMode::kMetar ? "metar" :
       display_mode == ui::radar::DisplayMode::kRadarMetar ? "radarMetar" : "auto";
   doc["clockSweep"] = ui::radar::clockSecondHandSweepEnabled();
-  doc["clockDigital"] = ui::radar::clockDigitalModeEnabled();
+  doc["clockDigital"] = ui::radar::clockStyle() == ui::radar::ClockStyle::kDigital;
+  doc["clockFlip"] = ui::radar::clockStyle() == ui::radar::ClockStyle::kFlip;
   doc["clock24Hour"] = ui::radar::clockUse24HourFormat();
   doc["tempUnit"] = services::weather::temperatureUnitCode();
   doc["tempLabel"] = services::weather::temperatureLabel();
@@ -1082,7 +1083,13 @@ void handlePostRadar() {
   snprintf(clock_buf, sizeof(clock_buf), "%ld", static_cast<long>(doc["clockWindowSec"].as<long>()));
   ui::radar::saveClockMinuteWindowSecFromPortal(clock_buf);
   ui::radar::saveClockSecondHandSweepFromPortal(checkboxArg(doc, "clockSweep"));
-  ui::radar::saveClockDigitalModeFromPortal(checkboxArg(doc, "clockDigital"));
+  const auto previous_clock_style = ui::radar::clockStyle();
+  if (!doc["clockFlip"].isNull() && doc["clockFlip"].as<bool>()) {
+    ui::radar::setClockStyle(ui::radar::ClockStyle::kFlip);
+  } else if (!doc["clockFlip"].isNull() ||
+             previous_clock_style != ui::radar::ClockStyle::kFlip) {
+    ui::radar::saveClockDigitalModeFromPortal(checkboxArg(doc, "clockDigital"));
+  }
   ui::radar::saveClockUse24HourFromPortal(checkboxArg(doc, "clock24Hour"));
   services::weather::saveTemperatureUnitFromPortal(stringArg(doc, "tempUnit"));
   ui::radar::saveRadarSweepFromPortal(checkboxArg(doc, "radarSweep"));
@@ -1120,7 +1127,8 @@ void handlePostRadar() {
   // temporary swipe override when it would hide the saved display mode.
   const bool mode_changed = mode != previous_mode;
   const bool swipe_override_active = ui::radar::hasSwipeDisplayOverride();
-  if (mode_changed || swipe_override_active || location_changed ||
+  if (mode_changed || swipe_override_active ||
+      previous_clock_style != ui::radar::clockStyle() || location_changed ||
       (location_saved && location_override_active)) {
     ui::radar::clearSwipeDisplayOverride();
     ui::radarDisplayDraw();
@@ -1567,6 +1575,9 @@ void handleGetDetailedStats() {
   doc["adsb"]["last_http_code"] = adsb_stats.last_http_code;
   doc["adsb"]["last_status_message"] = adsb_stats.last_status_message;
   doc["adsb"]["last_nonempty_response_ms"] = adsb_stats.last_nonempty_response_ms;
+  doc["adsb"]["has_aircraft_snapshot"] = adsb_stats.has_aircraft_snapshot;
+  doc["adsb"]["aircraft_snapshot_age_sec"] = adsb_stats.aircraft_snapshot_age_sec;
+  doc["adsb"]["aircraft_snapshot_stale"] = services::adsb::isSnapshotStale(adsb_stats);
   if (adsb_stats.total_http_requests > 0) {
     float success_rate = (adsb_stats.successful_http_responses * 100.0f) / adsb_stats.total_http_requests;
     doc["adsb"]["success_rate_percent"] = (int32_t)success_rate;
@@ -1763,6 +1774,9 @@ void handleGetSystemStats() {
   doc["adsb"]["total_aircraft_tracked_since_boot"] = adsb_stats.total_aircraft_tracked_since_boot;
   doc["adsb"]["last_http_code"] = adsb_stats.last_http_code;
   doc["adsb"]["last_status_message"] = adsb_stats.last_status_message;
+  doc["adsb"]["has_aircraft_snapshot"] = adsb_stats.has_aircraft_snapshot;
+  doc["adsb"]["aircraft_snapshot_age_sec"] = adsb_stats.aircraft_snapshot_age_sec;
+  doc["adsb"]["aircraft_snapshot_stale"] = services::adsb::isSnapshotStale(adsb_stats);
   
   String out;
   serializeJson(doc, out);

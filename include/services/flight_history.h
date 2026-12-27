@@ -29,6 +29,7 @@ struct FlightHistoryRecord {
   char dep_icao[5] = {};
   char dest_icao[5] = {};
   char location_name[13] = {};  // active saved location when the flight was first seen
+  uint8_t legacy_route_source = 0;
 };
 #pragma pack(pop)
 

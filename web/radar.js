@@ -50,20 +50,23 @@ function applyAlarm(enabled) {
   }
 }
 
-function applyClockStyle(isDigital) {
+function applyClockStyle(hasTimeFormat, showsTemperature) {
+  $("clockSweepText").textContent = $("clockStyleFlip").checked
+    ? "Show seconds"
+    : "Sweep second hand";
   const clock24Hour = $("clock24Hour");
   const clock24HourLabel = $("clock24HourLabel");
   const tempUnit = $("tempUnit");
   const tempUnitLabel = document.querySelector('label[for="tempUnit"]');
-  clock24Hour.disabled = !isDigital;
+  clock24Hour.disabled = !hasTimeFormat;
   if (clock24HourLabel) {
-    clock24HourLabel.classList.toggle("disabled", !isDigital);
+    clock24HourLabel.classList.toggle("disabled", !hasTimeFormat);
   }
   if (tempUnit) {
-    tempUnit.disabled = !isDigital;
+    tempUnit.disabled = !showsTemperature;
   }
   if (tempUnitLabel) {
-    tempUnitLabel.classList.toggle("disabled", !isDigital);
+    tempUnitLabel.classList.toggle("disabled", !showsTemperature);
   }
 }
 
@@ -99,11 +102,12 @@ async function load() {
     $("showGround").checked = !!d.showGround;
     $("clockWindowSec").value = Number(d.clockWindowSec || 0);
     $("clockSweep").checked = (d.clockSweep !== false);
-    $("clockStyleDigital").checked = !!d.clockDigital;
-    $("clockStyleAnalog").checked = !d.clockDigital;
+    $("clockStyleFlip").checked = !!d.clockFlip;
+    $("clockStyleDigital").checked = !!d.clockDigital && !d.clockFlip;
+    $("clockStyleAnalog").checked = !d.clockDigital && !d.clockFlip;
     $("clock24Hour").checked = (d.clock24Hour !== false);
     $("tempUnit").value = d.tempUnit || "F";
-    applyClockStyle(!!d.clockDigital);
+    applyClockStyle(!!d.clockDigital || !!d.clockFlip, !!d.clockDigital);
     $("radarSweep").checked = (d.radarSweep !== false);
     $("buzzerEnabled").checked = (d.buzzerEnabled !== false);
     $("nightModeEnabled").checked = !!d.nightModeEnabled;
@@ -126,6 +130,7 @@ async function save(ev) {
   const selectedMode = document.querySelector('input[name="displayMode"]:checked');
   const mode = selectedMode ? selectedMode.value : "auto";
   const digitalClockSelected = $("clockStyleDigital").checked;
+  const flipClockSelected = $("clockStyleFlip").checked;
   const body = {
     lat: parseFloat($("rlat").value),
     lon: parseFloat($("rlon").value),
@@ -138,7 +143,8 @@ async function save(ev) {
     clockWindowSec: parseInt($("clockWindowSec").value, 10),
     clockSweep: $("clockSweep").checked,
     clockDigital: digitalClockSelected,
-    clock24Hour: digitalClockSelected ? $("clock24Hour").checked : false,
+    clockFlip: flipClockSelected,
+    clock24Hour: (digitalClockSelected || flipClockSelected) ? $("clock24Hour").checked : false,
     tempUnit: $("tempUnit").value || "F",
     radarSweep: $("radarSweep").checked,
     buzzerEnabled: $("buzzerEnabled").checked,
@@ -173,8 +179,9 @@ $("modeClock").addEventListener("change", () => applyMode("clock"));
 $("modeRadar").addEventListener("change", () => applyMode("radar"));
 $("modeMetar").addEventListener("change", () => applyMode("metar"));
 $("modeRadarMetar").addEventListener("change", () => applyMode("radarMetar"));
-$("clockStyleAnalog").addEventListener("change", () => applyClockStyle(false));
-$("clockStyleDigital").addEventListener("change", () => applyClockStyle(true));
+$("clockStyleAnalog").addEventListener("change", () => applyClockStyle(false, false));
+$("clockStyleDigital").addEventListener("change", () => applyClockStyle(true, true));
+$("clockStyleFlip").addEventListener("change", () => applyClockStyle(true, false));
 $("useMiles").addEventListener("change", () => updateRangeOptionLabels($("useMiles").checked));
 $("nightModeEnabled").addEventListener("change", (e) => applyNightMode(e.target.checked));
 $("alarmEnabled").addEventListener("change", (e) => applyAlarm(e.target.checked));

@@ -27,6 +27,12 @@ enum class DisplayMode {
   kRadarMetar,
 };
 
+enum class ClockStyle : uint8_t {
+  kAnalog,
+  kDigital,
+  kFlip,
+};
+
 constexpr float kRing3ToOuterKm = 4.0f / 3.0f;
 
 constexpr RangePreset kRangePresets[] = {
@@ -60,6 +66,10 @@ bool radarOnlyModeEnabled();
 bool clockSecondHandSweepEnabled();
 bool clockDigitalModeEnabled();
 void setClockDigitalModeEnabled(bool enabled);
+ClockStyle clockStyle();
+ClockStyle effectiveClockStyle();
+void setClockStyle(ClockStyle style);
+void setSwipeClockStyle(ClockStyle style);
 bool clockUse24HourFormat();
 bool radarSweepEnabled();
 bool buzzerEnabled();
