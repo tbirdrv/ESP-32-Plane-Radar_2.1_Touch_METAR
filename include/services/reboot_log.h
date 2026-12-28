@@ -12,6 +12,7 @@ void updateHeartbeat();
 void setPhase(const char* phase);
 void notePlannedRestart(const char* reason);
 void writeCoreDumpSummary(JsonObject target, const esp_core_dump_summary_t& summary);
+void writeStackJson(JsonObject target);
 void writeLogJson(JsonArray target);
 
 }  // namespace services::reboot_log

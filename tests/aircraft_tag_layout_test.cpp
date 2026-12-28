@@ -13,6 +13,7 @@ int main() {
 
   TagPlacementScore over_marker{};
   over_marker.marker_overlap_hits = 1;
+  over_marker.distance_sq = 10000;
   TagPlacementScore clear_marker{};
   clear_marker.tag_overlap_hits = 1;
   clear_marker.distance_sq = 10000;
@@ -24,6 +25,14 @@ int main() {
   TagPlacementScore more_markers{};
   more_markers.marker_overlap_hits = 2;
   assert(isBetterTagPlacementScore(fewer_markers, more_markers));
+
+  TagPlacementScore short_leader{};
+  short_leader.distance_sq = 100;
+  short_leader.marker_overlap_hits = 1;
+  TagPlacementScore long_clear_leader{};
+  long_clear_leader.distance_sq = 10000;
+  long_clear_leader.marker_overlap_hits = 0;
+  assert(isBetterTagPlacementScore(short_leader, long_clear_leader));
 
   assert(typeSpeedGap(0, 28, 8) == 8);
   assert(typeSpeedGap(11, 28, 8) == 11);

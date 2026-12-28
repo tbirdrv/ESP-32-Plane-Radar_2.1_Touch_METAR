@@ -560,13 +560,23 @@ void drawAirportWeather() {
     drawCentered("No current TAF within 25 mi", 210, 1.2f,
                  color(255, 190, 100));
   } else if (s_airport_weather.status != AirportWeatherStatus::kReady) {
-    drawCentered(s_airport_weather.error[0] ? s_airport_weather.error
-                                           : "Weather request failed",
-                 205, 1.3f, color(255, 150, 100));
-    drawCentered(strncmp(s_airport_weather.error, "Memory ", 7) == 0
-                     ? "Internal free / largest block"
-                     : "Check Wi-Fi and station data", 235, 1.0f,
-                 color(210, 215, 220));
+    if (strncmp(s_airport_weather.error, "Memory ", 7) == 0) {
+      drawCentered(s_detail_page == DetailPage::kTaf ? "TAF not retrieved"
+                                                      : "Forecast not retrieved",
+                   165, 1.5f, color(255, 150, 100));
+      drawCentered("Not enough usable internal RAM", 205, 1.2f,
+                   color(255, 190, 100));
+      drawCentered(s_airport_weather.error, 240, 1.2f, color(220, 225, 230));
+      drawCentered("Free / largest block (bytes)", 270, 1.0f,
+                   color(210, 215, 220));
+      drawCentered("Try again shortly", 305, 1.1f, color(210, 215, 220));
+    } else {
+      drawCentered(s_airport_weather.error[0] ? s_airport_weather.error
+                                             : "Weather request failed",
+                   205, 1.3f, color(255, 150, 100));
+      drawCentered("Check Wi-Fi and station data", 235, 1.0f,
+                   color(210, 215, 220));
+    }
   } else if (s_detail_page == DetailPage::kForecast) {
     const auto& forecast = s_airport_weather.forecast;
     for (int i = 0; i < services::weather::kForecastDays; ++i) {

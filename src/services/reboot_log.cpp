@@ -12,6 +12,7 @@
 
 #include "config.h"
 #include "services/persistent_storage.h"
+#include "services/reboot_health_json.h"
 #include "services/time_sync.h"
 
 namespace services::reboot_log {
@@ -27,40 +28,9 @@ constexpr uint32_t kWarmupHeartbeatIntervalMs = 60UL * 1000UL;
 constexpr uint32_t kEarlyHeartbeatWindowMs = 5UL * 60UL * 1000UL;
 constexpr uint32_t kWarmupHeartbeatWindowMs = 30UL * 60UL * 1000UL;
 
-struct HealthSnapshot {
-  uint32_t version;
-  uint32_t sample_uptime_sec;
-  uint32_t free_heap;
-  uint32_t min_free_heap;
-  uint32_t internal_free_heap;
-  uint32_t internal_min_free_heap;
-  uint32_t internal_largest_block;
-  int32_t wifi_status;
-  int32_t wifi_rssi;
-  uint32_t loop_stack_hwm_bytes;
-  uint32_t adsb_stack_hwm_bytes;
-  uint32_t runway_stack_hwm_bytes;
-  uint32_t metar_stack_hwm_bytes;
-  uint32_t metar_fetch_stack_hwm_bytes;
-};
-
-struct HealthSnapshotV1 {
-  uint32_t version;
-  uint32_t sample_uptime_sec;
-  uint32_t free_heap;
-  uint32_t min_free_heap;
-  uint32_t internal_free_heap;
-  uint32_t internal_min_free_heap;
-  uint32_t internal_largest_block;
-  int32_t wifi_status;
-  int32_t wifi_rssi;
-  uint32_t loop_stack_hwm_bytes;
-  uint32_t adsb_stack_hwm_bytes;
-  uint32_t runway_stack_hwm_bytes;
-  uint32_t metar_stack_hwm_bytes;
-};
-
-constexpr uint32_t kHealthSnapshotVersion = 2;
+using detail::HealthSnapshot;
+using detail::HealthSnapshotV1;
+using detail::kHealthSnapshotVersion;
 uint32_t s_last_heartbeat_ms = 0;
 uint32_t s_boot_seq = 0;
 bool s_boot_time_recorded = false;
@@ -81,8 +51,7 @@ uint32_t stackHighWaterBytes(TaskHandle_t task) {
   if (task == nullptr) {
     return 0;
   }
-  return static_cast<uint32_t>(uxTaskGetStackHighWaterMark(task)) *
-         sizeof(StackType_t);
+  return static_cast<uint32_t>(uxTaskGetStackHighWaterMark(task));
 }
 
 HealthSnapshot captureHealthSnapshot() {
@@ -125,7 +94,7 @@ bool readHealthSnapshot(Preferences& prefs, HealthSnapshot* health) {
   const size_t stored_length = prefs.getBytesLength(kHealthKey);
   if (stored_length == sizeof(*health)) {
     return prefs.getBytes(kHealthKey, health, sizeof(*health)) == sizeof(*health) &&
-           health->version == kHealthSnapshotVersion;
+           detail::normalizeHealthSnapshot(*health);
   }
   if (stored_length != sizeof(HealthSnapshotV1)) {
     return false;
@@ -136,7 +105,7 @@ bool readHealthSnapshot(Preferences& prefs, HealthSnapshot* health) {
       previous.version != 1) {
     return false;
   }
-  health->version = kHealthSnapshotVersion;
+  health->version = previous.version;
   health->sample_uptime_sec = previous.sample_uptime_sec;
   health->free_heap = previous.free_heap;
   health->min_free_heap = previous.min_free_heap;
@@ -150,10 +119,11 @@ bool readHealthSnapshot(Preferences& prefs, HealthSnapshot* health) {
   health->runway_stack_hwm_bytes = previous.runway_stack_hwm_bytes;
   health->metar_stack_hwm_bytes = previous.metar_stack_hwm_bytes;
   health->metar_fetch_stack_hwm_bytes = 0;
-  return true;
+  return detail::normalizeHealthSnapshot(*health);
 }
 
 void writeHealthJson(JsonObject target, const HealthSnapshot& health) {
+  target["stack_hwm_bytes_version"] = kHealthSnapshotVersion;
   target["sample_uptime_sec"] = health.sample_uptime_sec;
   target["free_heap"] = health.free_heap;
   target["min_free_heap"] = health.min_free_heap;
@@ -501,6 +471,15 @@ void notePlannedRestart(const char* reason) {
   notePlannedRestartIfEmpty(reason);
 }
 
+void writeStackJson(JsonObject target) {
+  target["uptime_sec"] = uptimeSec();
+  target["loop_stack_hwm_bytes"] = stackHighWaterBytes(xTaskGetHandle("loopTask"));
+  target["adsb_stack_hwm_bytes"] = stackHighWaterBytes(xTaskGetHandle("adsbFetch"));
+  target["runway_stack_hwm_bytes"] = stackHighWaterBytes(xTaskGetHandle("runwayCache"));
+  target["metar_fetch_stack_hwm_bytes"] =
+      stackHighWaterBytes(xTaskGetHandle("metar_fetch"));
+}
+
 void writeLogJson(JsonArray target) {
   std::vector<String> lines;
   copyLogLines(lines);
@@ -510,6 +489,7 @@ void writeLogJson(JsonArray target) {
     if (deserializeJson(entry, line) != DeserializationError::Ok) {
       continue;
     }
+    detail::normalizeRebootHealthJson(entry["previous_health"].as<JsonObject>());
     target.add(entry.as<JsonObject>());
   }
 }

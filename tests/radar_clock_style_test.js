@@ -22,7 +22,7 @@ function element(id) {
 let posted;
 const settings = {
   lat: 1, lon: 2, elevFt: 3, rangeIndex: 1,
-  clockFlip: true, clockDigital: false, clock24Hour: true,
+  clockFlip: true, clockDigital: false, clock24Hour: true, flipClockColor: "#3a82f0",
   airportCategoryMask: 9,
 };
 const context = {
@@ -46,6 +46,7 @@ vm.runInContext(fs.readFileSync("web/radar.js", "utf8"), context);
   assert.strictEqual(element("clockStyleFlip").checked, true);
   assert.strictEqual(element("clockStyleDigital").checked, false);
   assert.strictEqual(element("clockStyleAnalog").checked, false);
+  assert.strictEqual(element("flipClockColor").value, "#3a82f0");
   assert.strictEqual(element("clockSweepText").textContent, "Show seconds");
   assert.strictEqual(element("clock24Hour").disabled, false);
   assert.strictEqual(element("tempUnit").disabled, true);
@@ -63,10 +64,12 @@ vm.runInContext(fs.readFileSync("web/radar.js", "utf8"), context);
   });
   assert.match(element("nearbyAirportsStatus").textContent, /3 airports, 4 runways/);
 
+  element("flipClockColor").value = "#ab1256";
   await context.save({ preventDefault() {} });
   assert.strictEqual(posted.clockFlip, true);
   assert.strictEqual(posted.clockDigital, false);
   assert.strictEqual(posted.clock24Hour, true);
+  assert.strictEqual(posted.flipClockColor, "#ab1256");
   assert.strictEqual(posted.clockSweep, true);
   assert.strictEqual(posted.airportCategoryMask, 9);
 
@@ -88,12 +91,16 @@ vm.runInContext(fs.readFileSync("web/radar.js", "utf8"), context);
   assert.strictEqual(element("tempUnit").disabled, false);
 
   settings.clockDigital = false;
+  delete settings.flipClockColor;
   await context.load();
   assert.strictEqual(element("clockStyleAnalog").checked, true);
   assert.strictEqual(element("clock24Hour").disabled, true);
+  assert.strictEqual(element("flipClockColor").value, "#fafafa");
 
   const radarHtml = fs.readFileSync("web/radar.html", "utf8");
   assert.match(radarHtml, /id="clockStyleDigital" value="digital"> Digital<\/label>/);
+  assert.match(radarHtml, /<label for="flipClockColor">Flip clock digit color<\/label>/);
+  assert.match(radarHtml, /id="flipClockColor" type="color"/);
 
   const history = fs.readFileSync("web/history.js", "utf8");
   const start = history.indexOf("function buildRadarPostBody()");
@@ -103,6 +110,7 @@ vm.runInContext(fs.readFileSync("web/radar.js", "utf8"), context);
   vm.createContext(historyContext);
   vm.runInContext(history.slice(start, end), historyContext);
   assert.strictEqual(historyContext.buildRadarPostBody().clockFlip, true);
+  assert.strictEqual("flipClockColor" in historyContext.buildRadarPostBody(), false);
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

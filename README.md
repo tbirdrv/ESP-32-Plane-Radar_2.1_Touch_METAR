@@ -30,9 +30,25 @@ The METAR screen shows flight category, wind, clouds, visibility, temperature/de
 
 On a METAR page, tap **WX** at 9 o'clock for that station's three-day Open-Meteo forecast, or **TAF** at 3 o'clock for a decoded AviationWeather.gov TAF summary. If the station has no current TAF, the device searches nearby TAF stations within 25 miles, in distance order, and labels the actual TAF station and its distance. No nearby TAF is shown if no current report is found. TAF periods use UTC and can be stepped through with PREV and NEXT. These summaries omit some TAF details; consult the official full TAF for operational use. Tap BACK to return; the pages also close after 30 seconds. Forecasts and TAFs are loaded when opened, cached in PSRAM, and refreshed hourly thereafter while a METAR page is visible. The cache is cleared on reboot and holds at most 40 airport/product pairs, evicting the least recently used. Requests share the existing METAR background worker; an already-running request may finish after leaving the page. A refresh due while radar is visible waits until a METAR page is visible.
 
-Weather requests may show a memory warning when internal heap is fragmented; try again later.
+Weather requests may show a memory warning when there is insufficient free or contiguous internal RAM; try again later. METAR report and history buffers use PSRAM when available. The weather TLS safeguard remains in place; builds with `PLANE_RADAR_DEBUG_SERIAL=1` log internal-heap measurements around TAF requests. Reboot-log stack headroom is reported in bytes, including corrected readings from older entries. Current task high-water marks are available at `/api/system/stack-stats` (zero means the task was not found). The loop task has a 12 KB stack to provide additional headroom over the previous 8 KB allocation.
 
 ## Changelog
+
+### V2026.12.27.2 - 2026-12-27
+
+**Flip clock and display**
+
+- Enlarge the flip-clock digits with anti-aliased artwork and an adjustable digit color on `/radar`
+- Show mini month/day tiles, center and flash the alarm message, and spin the time digits when the clock is tapped
+- Enlarge the update-available, installing, and installed screens
+- Favor shorter aircraft-tag leader lines; cached placements may still shift between five-second refreshes
+
+**Memory and diagnostics**
+
+- Move METAR report and history buffers to PSRAM when available and keep the airport-weather TLS memory safeguard
+- Explain insufficient internal memory on the TAF and forecast screens
+- Correct current and historical stack-headroom reporting, increase the loop task stack, and expose live stack readings at `/api/system/stack-stats`
+- Use the `Vyyyy.mm.dd.v` release version format
 
 ### v2026-12.27.1 - 2026-12-27
 
@@ -383,6 +399,7 @@ During setup you can also hold BOOT at power-on to force a credential reset (sam
 |--------|------|--------|
 | **Tap aircraft / edge dot** | Anywhere target is visible | Open aircraft data/detail page |
 | **Tap while detail open** | Anywhere | Close detail page and return to radar |
+| **Tap flip clock** | Anywhere | Spin the time tiles like a slot machine for about five seconds |
 | **Hold 500 ms** | **Center-dot area** | Change range preset (same sequence as BOOT short tap) |
 | **Hold 3 s** | **Upper half** of screen | Open display mode menu (**AUTO / ANALOG CLOCK / DIGITAL CLOCK / FLIP CLOCK / RADAR ONLY / SETTINGS**) |
 | **Hold 3 s** | **Lower half** of screen | Cycle brightness levels |
@@ -433,9 +450,12 @@ The setup AP page and LAN config pages expose the same core radar settings, but 
 | **Display distances in miles** | Ring scale label in **mi** instead of **km** |
 | **Show airport runways** | Major-airport runway overlay on the radar (off to hide) |
 | **Show aircraft on the ground** | Include aircraft reported as `ground` in ADS-B results |
-| **Clock style** | Select **Analog**, **Digital**, or **Retro flip** clock rendering. The flip clock has animated hour/minute flaps, a rolling seconds dial with ten-second labels, a blinking colon, and an alarm time when enabled. |
+| **Clock style** | Select **Analog**, **Digital**, or **Retro flip** clock rendering. The flip clock has large anti-aliased animated hour/minute flaps, a rolling seconds dial with ten-second labels, a blinking colon, mini month/day tiles, and an alarm time when enabled. The current time has no AM/PM marker; the date is hidden while the alarm touch controls are displayed. |
+| **Flip clock digit color** | Choose the color of the Retro flip clock's time and date. |
 | **Sweep second hand / Show seconds** | Enables the analog second-hand sweep or, for Retro flip, shows its seconds dial. The setting is shared between clock styles. |
 | **Use 24-hour format** | Time format toggle for Digital and Retro flip clocks |
+
+The embedded flip-clock digits use Noto Sans; see [font license](data/flip_clock_digits.OFL.txt). To regenerate them, install Pillow and run `python scripts/build_flip_clock_digits.py <NotoSans-Bold.ttf>` with the font version identified in that file.
 
 After a reset, the device reboots and shows the setup screen immediately (no “Connecting” loop on stale credentials).
 
@@ -647,15 +667,15 @@ If this is a **first-time flash**, or you are upgrading from an older build with
 |----------|------|--------|
 | [Build](https://github.com/tbirdrv/ESP-32-Plane-Radar_2.1_Touch_METAR/blob/main/.github/workflows/build.yml) | Push / PR to `main` | Artifact `plane-radar-s3touch` (merged + split `.bin` files, ~90 days) |
 | [Prerelease](https://github.com/tbirdrv/ESP-32-Plane-Radar_2.1_Touch_METAR/blob/main/.github/workflows/prerelease.yml) | Push to `main` | Rolling prerelease asset `plane-radar-main-latest.bin` on tag `nightly-main` |
-| [Release](https://github.com/tbirdrv/ESP-32-Plane-Radar_2.1_Touch_METAR/blob/main/.github/workflows/release.yml) | Git tag `v*` (e.g. `v2.1.8`) | Merged, app-only, and LittleFS images, each with SHA-256 |
+| [Release](https://github.com/tbirdrv/ESP-32-Plane-Radar_2.1_Touch_METAR/blob/main/.github/workflows/release.yml) | Git tag `V*` (e.g. `V2026.12.27.2`) | Merged, app-only, and LittleFS images, each with SHA-256 |
 
 Latest build artifact download page: https://github.com/tbirdrv/ESP-32-Plane-Radar_2.1_Touch_METAR/actions/workflows/build.yml
 
 To ship a version users can download:
 
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+git tag V2026.12.27.2
+git push origin V2026.12.27.2
 ```
 
 The release workflow builds firmware in CI and attaches merged and split images to the release. Use the merged image at **0x0** for new devices. Use the split `app.bin` and `littlefs.bin` files for existing devices or `Not found` portal recovery.
@@ -663,7 +683,7 @@ The release workflow builds firmware in CI and attaches merged and split images 
 Release policy:
 
 - Push to `main` updates the rolling prerelease (`nightly-main`, asset: `plane-radar-main-latest.bin`).
-- Push tag `v*` creates a stable GitHub release (asset: `plane-radar-vX.Y.Z.bin`).
+- Push tag `Vyyyy.mm.dd.v` creates a stable GitHub release (asset: `plane-radar-Vyyyy.mm.dd.v.bin`).
 - Connected devices check for stable releases shortly after startup and every six hours. An available update appears on the round display and Device portal; **Install** applies both the firmware and its matching LittleFS website image, then restarts. **Skip** suppresses that version until a newer stable release is published.
 - The firmware and LittleFS files are separate release assets. Both are required for the one-step device update; manual recovery uploads remain available separately in the Device portal.
 

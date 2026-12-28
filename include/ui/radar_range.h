@@ -72,6 +72,8 @@ ClockStyle clockStyle();
 ClockStyle effectiveClockStyle();
 void setClockStyle(ClockStyle style);
 void setSwipeClockStyle(ClockStyle style);
+uint32_t flipClockColor();
+bool saveFlipClockColor(uint32_t color);
 bool clockUse24HourFormat();
 bool radarSweepEnabled();
 bool buzzerEnabled();

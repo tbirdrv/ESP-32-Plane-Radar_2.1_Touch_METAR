@@ -60,6 +60,16 @@ input[type="checkbox"] {
   cursor: pointer;
 }
 
+input[type="color"] {
+  width: 64px;
+  height: 40px;
+  padding: 3px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
 #radar-form input[type="radio"] {
   width: 1.25rem;
   height: 1.25rem;

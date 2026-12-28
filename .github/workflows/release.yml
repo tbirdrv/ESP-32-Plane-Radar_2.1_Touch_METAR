@@ -1,10 +1,11 @@
-# Tag a release (v1.0.0) to attach firmware to GitHub Releases.
+# Tag a release (Vyyyy.mm.dd.v) to attach firmware to GitHub Releases.
 name: Release
 
 on:
   push:
     tags:
       - "v*"
+      - "V*"
   workflow_dispatch:
 
 permissions:

@@ -65,10 +65,17 @@ struct StoredHistoryEntry {
   uint32_t received_ms = 0;
 };
 
+struct MetarStorage {
+  Report reports[kMaxSelectedAirports];
+  Report fresh_reports[kMaxSelectedAirports];
+  StoredHistoryEntry history[kHistoryCapacity];
+};
+
 Configuration s_configuration;
-Report s_reports[kMaxSelectedAirports];
-Report s_fresh_reports[kMaxSelectedAirports];
-StoredHistoryEntry s_history[kHistoryCapacity] = {};
+MetarStorage* s_storage = nullptr;
+Report* s_reports = nullptr;
+Report* s_fresh_reports = nullptr;
+StoredHistoryEntry* s_history = nullptr;
 size_t s_history_count = 0;
 size_t s_history_next = 0;
 SemaphoreHandle_t s_mutex = nullptr;
@@ -186,6 +193,10 @@ bool requestJson(const String& url, JsonDocument& doc,
   if (WiFi.status() != WL_CONNECTED) {
     return false;
   }
+  services::PersistentStorageLock lock;
+  if (cancelled != nullptr && cancelled()) {
+    return false;
+  }
   const uint32_t free_heap = ESP.getFreeHeap();
   if (free_heap < kMinHeapForTlsBytes) {
     PR_SERIAL.printf("metar: skipping TLS, low heap (%u bytes)\n", free_heap);
@@ -200,9 +211,10 @@ bool requestJson(const String& url, JsonDocument& doc,
     return false;
   }
 
-  services::PersistentStorageLock lock;
-  if (cancelled != nullptr && cancelled()) {
-    return false;
+  if (cancelled != nullptr) {
+    PR_SERIAL.printf("metar: airport weather TLS start internal=%u largest=%u\n",
+                     heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                     heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
   }
   WiFiClientSecure client;
   client.setInsecure();
@@ -220,6 +232,13 @@ bool requestJson(const String& url, JsonDocument& doc,
   http.setReuse(false);
 
   const int status = http.GET();
+  if (cancelled != nullptr) {
+    PR_SERIAL.printf("metar: airport weather HTTP=%d internal=%u largest=%u min=%u\n",
+                     status,
+                     heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                     heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                     heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  }
   if (response_status != nullptr) {
     *response_status = status;
   }
@@ -233,6 +252,12 @@ bool requestJson(const String& url, JsonDocument& doc,
       ? deserializeJson(doc, *http.getStreamPtr(),
                         DeserializationOption::Filter(*filter))
       : deserializeJson(doc, *http.getStreamPtr());
+  if (cancelled != nullptr) {
+    PR_SERIAL.printf("metar: airport weather JSON internal=%u largest=%u stack=%u\n",
+                     heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                     heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                     static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+  }
   http.end();
   if (error) {
     PR_SERIAL.printf("metar: JSON parse failed: %s\n", error.c_str());
@@ -1649,7 +1674,7 @@ bool fetchSelectedReports() {
     return false;
   }
 
-  memset(s_fresh_reports, 0, sizeof(s_fresh_reports));
+  memset(s_fresh_reports, 0, sizeof(s_storage->fresh_reports));
   bool present[kMaxSelectedAirports] = {};
   bool progress_counted[kMaxSelectedAirports] = {};
   const bool aviation_succeeded =
@@ -1701,8 +1726,7 @@ void metarTask(void*) {
     if (refresh_pending) {
       const bool refresh_succeeded = fetchSelectedReports();
       const uint32_t stack_headroom =
-          static_cast<uint32_t>(uxTaskGetStackHighWaterMark(nullptr)) *
-          sizeof(StackType_t);
+          static_cast<uint32_t>(uxTaskGetStackHighWaterMark(nullptr));
       if (stack_headroom < kMinMetarTaskStackHeadroomBytes) {
         PR_SERIAL.printf("metar: low fetch-task stack headroom (%u bytes)\n",
                          stack_headroom);
@@ -1789,6 +1813,23 @@ bool requestRefresh(bool force = false) {
 }  // namespace
 
 void init() {
+  if (s_storage == nullptr) {
+    void* memory = heap_caps_malloc(sizeof(MetarStorage),
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (memory == nullptr) {
+      PR_SERIAL.println("metar: PSRAM unavailable for report storage; trying internal RAM");
+      memory = heap_caps_malloc(sizeof(MetarStorage),
+                                MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    if (memory == nullptr) {
+      PR_SERIAL.println("metar: failed to allocate report storage");
+      return;
+    }
+    s_storage = new (memory) MetarStorage{};
+    s_reports = s_storage->reports;
+    s_fresh_reports = s_storage->fresh_reports;
+    s_history = s_storage->history;
+  }
   if (s_airport_weather_mutex == nullptr) {
     s_airport_weather_mutex = xSemaphoreCreateMutex();
   }
@@ -2248,7 +2289,7 @@ bool saveConfiguration(const char* base, const char* const* airports,
   }
 
   s_configuration = next;
-  memset(s_reports, 0, sizeof(s_reports));
+  memset(s_reports, 0, sizeof(s_storage->reports));
   s_last_refresh_ms = 0;
   xSemaphoreGive(s_mutex);
   requestRefresh(true);

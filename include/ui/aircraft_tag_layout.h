@@ -39,6 +39,9 @@ struct TagPlacementScore {
 
 inline bool isBetterTagPlacementScore(const TagPlacementScore& candidate,
                                      const TagPlacementScore& current) {
+  if (candidate.distance_sq != current.distance_sq) {
+    return candidate.distance_sq < current.distance_sq;
+  }
   if (candidate.marker_overlap_hits != current.marker_overlap_hits) {
     return candidate.marker_overlap_hits < current.marker_overlap_hits;
   }
@@ -47,9 +50,6 @@ inline bool isBetterTagPlacementScore(const TagPlacementScore& candidate,
   }
   if (candidate.tag_overlap_area != current.tag_overlap_area) {
     return candidate.tag_overlap_area < current.tag_overlap_area;
-  }
-  if (candidate.distance_sq != current.distance_sq) {
-    return candidate.distance_sq < current.distance_sq;
   }
   if (candidate.direction_penalty != current.direction_penalty) {
     return candidate.direction_penalty < current.direction_penalty;

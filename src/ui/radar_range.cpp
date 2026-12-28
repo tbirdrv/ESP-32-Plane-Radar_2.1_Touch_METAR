@@ -1,5 +1,6 @@
 #include "ui/radar_range.h"
 
+#include "ui/flip_clock_color.h"
 #include "ui/radar_theme.h"
 #include "config.h"
 
@@ -31,6 +32,7 @@ constexpr char kPrefsStartupModeKey[] = "startupMode";
 constexpr char kPrefsClockSweepKey[] = "clkSweep";
 constexpr char kPrefsClockDigitalKey[] = "clkDigital";
 constexpr char kPrefsClockFlipKey[] = "clkFlip";
+constexpr char kPrefsFlipColorKey[] = "flipColor";
 constexpr char kPrefsClock24hKey[] = "clk24h";
 constexpr char kPrefsRadarSweepKey[] = "rSweep";
 constexpr char kPrefsBuzzerKey[] = "buzzer";
@@ -74,6 +76,7 @@ DisplayMode s_display_mode = DisplayMode::kAuto;
 bool s_clock_second_sweep_enabled = kDefaultClockSecondSweepEnabled;
 bool s_clock_digital_enabled = kDefaultClockDigitalEnabled;
 bool s_clock_flip_enabled = false;
+std::atomic<uint32_t> s_flip_clock_color{kDefaultFlipClockColor};
 bool s_swipe_clock_style_active = false;
 ClockStyle s_swipe_clock_style = ClockStyle::kAnalog;
 bool s_clock_use_24h = kDefaultClockUse24Hour;
@@ -249,6 +252,14 @@ void rangeInit() {
     s_clock_digital_enabled =
       s_prefs.getBool(kPrefsClockDigitalKey, kDefaultClockDigitalEnabled);
     s_clock_flip_enabled = s_prefs.getBool(kPrefsClockFlipKey, false);
+    const uint32_t flip_color =
+        s_prefs.getUInt(kPrefsFlipColorKey, kDefaultFlipClockColor);
+    if (flip_color <= 0xffffff) {
+      s_flip_clock_color = flip_color;
+    } else {
+      PR_SERIAL.println("[Clock] Invalid saved flip-clock color; using default");
+      s_flip_clock_color = kDefaultFlipClockColor;
+    }
     s_clock_use_24h =
       s_prefs.getBool(kPrefsClock24hKey, kDefaultClockUse24Hour);
     s_radar_sweep_enabled =
@@ -339,6 +350,26 @@ void setClockStyle(ClockStyle style) {
 void setSwipeClockStyle(ClockStyle style) {
   s_swipe_clock_style = style;
   s_swipe_clock_style_active = true;
+}
+
+uint32_t flipClockColor() { return s_flip_clock_color.load(); }
+
+bool saveFlipClockColor(uint32_t color) {
+  if (color > 0xffffff) return false;
+  if (color == s_flip_clock_color.load()) return true;
+  Preferences prefs;
+  if (!prefs.begin(kPrefsNamespace, false)) {
+    PR_SERIAL.println("[Clock] Unable to open flip-clock color preferences");
+    return false;
+  }
+  const bool saved = prefs.putUInt(kPrefsFlipColorKey, color) == sizeof(color);
+  prefs.end();
+  if (!saved) {
+    PR_SERIAL.println("[Clock] Unable to save flip-clock color");
+    return false;
+  }
+  s_flip_clock_color = color;
+  return true;
 }
 
 void setClockDigitalModeEnabled(bool enabled) {
@@ -725,6 +756,7 @@ void unitsReset() {
   s_display_mode = DisplayMode::kAuto;
   s_clock_second_sweep_enabled = kDefaultClockSecondSweepEnabled;
   s_clock_digital_enabled = kDefaultClockDigitalEnabled;
+  s_flip_clock_color = kDefaultFlipClockColor;
   s_clock_use_24h = kDefaultClockUse24Hour;
   s_radar_sweep_enabled = kDefaultRadarSweepEnabled;
   if (s_prefs.begin(kPrefsNamespace, false)) {
@@ -738,6 +770,7 @@ void unitsReset() {
     s_prefs.remove(kPrefsDisplayModeKey);
     s_prefs.remove(kPrefsClockSweepKey);
     s_prefs.remove(kPrefsClockDigitalKey);
+    s_prefs.remove(kPrefsFlipColorKey);
     s_prefs.remove(kPrefsClock24hKey);
     s_prefs.remove(kPrefsRadarSweepKey);
     s_prefs.remove(kPrefsBuzzerKey);

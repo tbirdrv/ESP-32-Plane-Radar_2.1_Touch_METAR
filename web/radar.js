@@ -124,6 +124,7 @@ async function load() {
     $("clockStyleFlip").checked = !!d.clockFlip;
     $("clockStyleDigital").checked = !!d.clockDigital && !d.clockFlip;
     $("clockStyleAnalog").checked = !d.clockDigital && !d.clockFlip;
+    $("flipClockColor").value = d.flipClockColor || "#fafafa";
     $("clock24Hour").checked = (d.clock24Hour !== false);
     $("tempUnit").value = d.tempUnit || "F";
     applyClockStyle(!!d.clockDigital || !!d.clockFlip, !!d.clockDigital);
@@ -167,6 +168,7 @@ async function save(ev) {
     clockSweep: $("clockSweep").checked,
     clockDigital: digitalClockSelected,
     clockFlip: flipClockSelected,
+    flipClockColor: $("flipClockColor").value,
     clock24Hour: (digitalClockSelected || flipClockSelected) ? $("clock24Hour").checked : false,
     tempUnit: $("tempUnit").value || "F",
     radarSweep: $("radarSweep").checked,

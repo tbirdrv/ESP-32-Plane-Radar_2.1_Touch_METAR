@@ -42,6 +42,7 @@
 #include "services/runway_cache.h"
 #include "services/weather.h"
 #include "services/wifi_setup.h"
+#include "ui/flip_clock_color.h"
 #include "ui/radar_display.h"
 #include "ui/radar_range.h"
 #include "services/timezone_calc.h"
@@ -845,6 +846,10 @@ void handleGetRadar() {
   doc["clockSweep"] = ui::radar::clockSecondHandSweepEnabled();
   doc["clockDigital"] = ui::radar::clockStyle() == ui::radar::ClockStyle::kDigital;
   doc["clockFlip"] = ui::radar::clockStyle() == ui::radar::ClockStyle::kFlip;
+  char flip_color[8];
+  snprintf(flip_color, sizeof(flip_color), "#%06lx",
+           static_cast<unsigned long>(ui::radar::flipClockColor()));
+  doc["flipClockColor"] = flip_color;
   doc["clock24Hour"] = ui::radar::clockUse24HourFormat();
   doc["tempUnit"] = services::weather::temperatureUnitCode();
   doc["tempLabel"] = services::weather::temperatureLabel();
@@ -1054,6 +1059,21 @@ void handlePostRadar() {
   if (deserializeJson(doc, s_server.arg("plain"))) {
     s_server.send(400, "application/json", "{\"ok\":false,\"error\":\"bad json\"}");
     return;
+  }
+
+  if (!doc["flipClockColor"].isUnbound()) {
+    uint32_t color;
+    const JsonString text = doc["flipClockColor"].as<JsonString>();
+    if (!ui::radar::parseFlipClockColor(text.c_str(), text.size(), &color)) {
+      s_server.send(400, "application/json",
+                    "{\"ok\":false,\"error\":\"invalid flip clock color\"}");
+      return;
+    }
+    if (!ui::radar::saveFlipClockColor(color)) {
+      s_server.send(500, "application/json",
+                    "{\"ok\":false,\"error\":\"failed to save flip clock color\"}");
+      return;
+    }
   }
 
   const double previous_lat = services::location::lat();
@@ -1518,6 +1538,14 @@ void handleGetCoreDump() {
     s_server.sendContent(reinterpret_cast<const char*>(buffer), count);
     sent += count;
   }
+}
+
+void handleGetStackStats() {
+  JsonDocument doc;
+  services::reboot_log::writeStackJson(doc.to<JsonObject>());
+  String out;
+  serializeJson(doc, out);
+  s_server.send(200, "application/json", out);
 }
 
 void handleGetDetailedStats() {
@@ -2833,6 +2861,7 @@ void registerRoutes() {
   s_server.on("/api/core-dump/status", HTTP_GET, handleGetCoreDumpStatus);
   s_server.on("/api/system/stats", HTTP_GET, handleGetSystemStats);
   s_server.on("/api/system/detailed-stats", HTTP_GET, handleGetDetailedStats);
+  s_server.on("/api/system/stack-stats", HTTP_GET, handleGetStackStats);
   s_server.on("/api/emergency/test", HTTP_GET, handleGetEmergencyTest);
   s_server.on("/api/emergency/test", HTTP_POST, handlePostEmergencyTest);
   s_server.on("/api/ota/latest", HTTP_GET, handleGetOtaLatest);

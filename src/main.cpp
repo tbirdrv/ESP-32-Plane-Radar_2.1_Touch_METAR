@@ -195,7 +195,7 @@ void adsbBackgroundPollWork();
 void cycleBrightnessLevel();
 void onRangeTap();
 void drawOtaUpdatePrompt(const services::web::OtaUpdateStatus& status,
-                         bool installing, bool failed);
+                         bool installing, bool failed, bool installed);
 bool handleOtaUpdatePrompt();
 void startOtaUpdateTask(bool install);
 
@@ -573,10 +573,10 @@ void drawOtaUpdatePrompt(const services::web::OtaUpdateStatus& status,
   const uint16_t border = tft.color565(68, 157, 205);
   const uint16_t foreground = tft.color565(242, 247, 250);
   const uint16_t muted = tft.color565(174, 193, 205);
-  const int panel_x = 54;
-  const int panel_y = 111;
-  const int panel_w = 372;
-  const int panel_h = 258;
+  const int panel_x = 24;
+  const int panel_y = 78;
+  const int panel_w = 432;
+  const int panel_h = 324;
   const int center_x = config::kDisplayWidth / 2;
 
   tft.fillScreen(background);
@@ -584,34 +584,34 @@ void drawOtaUpdatePrompt(const services::web::OtaUpdateStatus& status,
   tft.drawRoundRect(panel_x, panel_y, panel_w, panel_h, 24, border);
   tft.setTextDatum(textdatum_t::middle_center);
   tft.setTextColor(foreground, panel);
-  tft.setTextSize(1.45f);
+  tft.setTextSize(2.0f);
   tft.drawString(installed ? "Update Installed" :
                      failed ? "Update Failed" :
                      installing ? "Installing Update" : "Update Available",
-                 center_x, 143);
+                 center_x, 126);
 
-  tft.setTextSize(1.0f);
+  tft.setTextSize(1.35f);
   if (status.latest_version[0] != '\0') {
     char version_line[48];
     snprintf(version_line, sizeof(version_line), "Version %s",
              status.latest_version);
-    tft.drawString(version_line, center_x, 174);
+    tft.drawString(version_line, center_x, 172);
   }
 
   tft.setTextColor(muted, panel);
-  tft.setTextSize(0.9f);
+  tft.setTextSize(1.15f);
   if (installed) {
-    tft.drawString("Firmware and LittleFS are installed.", center_x, 211);
-    tft.drawString("Restarting device shortly...", center_x, 238);
+    tft.drawString("Firmware and LittleFS are installed.", center_x, 224);
+    tft.drawString("Restarting device shortly...", center_x, 264);
   } else if (installing) {
-    tft.drawString("Installing firmware + website files.", center_x, 211);
-    tft.drawString("Keep powered and online. Do not interrupt.", center_x, 238);
+    tft.drawString("Installing firmware + website files.", center_x, 224);
+    tft.drawString("Keep powered and online. Do not interrupt.", center_x, 264);
   } else if (failed) {
-    tft.drawString("Install failed. Tap RETRY to try again.", center_x, 211);
-    tft.drawString("Keep the device powered and online.", center_x, 238);
+    tft.drawString("Install failed. Tap RETRY to try again.", center_x, 224);
+    tft.drawString("Keep the device powered and online.", center_x, 264);
   } else {
-    tft.drawString("Firmware update and required LittleFS files.", center_x, 211);
-    tft.drawString("LittleFS is required. Device restarts after install.", center_x, 238);
+    tft.drawString("Firmware update and required LittleFS files.", center_x, 224);
+    tft.drawString("LittleFS is required. Device restarts after install.", center_x, 264);
   }
 
   if (!installing && !installed) {
@@ -619,15 +619,15 @@ void drawOtaUpdatePrompt(const services::web::OtaUpdateStatus& status,
     const uint16_t install_border = tft.color565(89, 205, 127);
     const uint16_t skip_bg = tft.color565(65, 50, 44);
     const uint16_t skip_border = tft.color565(190, 145, 110);
-    tft.fillRoundRect(72, 292, 158, 52, 14, install_bg);
-    tft.drawRoundRect(72, 292, 158, 52, 14, install_border);
-    tft.fillRoundRect(250, 292, 158, 52, 14, skip_bg);
-    tft.drawRoundRect(250, 292, 158, 52, 14, skip_border);
+    tft.fillRoundRect(54, 318, 176, 62, 16, install_bg);
+    tft.drawRoundRect(54, 318, 176, 62, 16, install_border);
+    tft.fillRoundRect(250, 318, 176, 62, 16, skip_bg);
+    tft.drawRoundRect(250, 318, 176, 62, 16, skip_border);
     tft.setTextColor(foreground, install_bg);
-    tft.setTextSize(1.05f);
-    tft.drawString(failed ? "RETRY" : "INSTALL", 151, 318);
+    tft.setTextSize(1.35f);
+    tft.drawString(failed ? "RETRY" : "INSTALL", 142, 349);
     tft.setTextColor(foreground, skip_bg);
-    tft.drawString("SKIP", 329, 318);
+    tft.drawString("SKIP", 338, 349);
   }
   tft.setTextDatum(textdatum_t::top_left);
 }
@@ -693,13 +693,13 @@ bool handleOtaUpdatePrompt() {
   }
 
   hardware::touch::Point tap{};
-  if (!hardware::touch::readTap(&tap) || tap.y < 292 || tap.y >= 344) {
+  if (!hardware::touch::readTap(&tap) || tap.y < 318 || tap.y >= 380) {
     return true;
   }
 
-  if (tap.x >= 72 && tap.x < 230) {
+  if (tap.x >= 54 && tap.x < 230) {
     startOtaUpdateTask(true);
-  } else if (tap.x >= 250 && tap.x < 408) {
+  } else if (tap.x >= 250 && tap.x < 426) {
     char error[128] = {};
     if (!services::web::skipOtaUpdate(status.latest_version, error,
                                       sizeof(error))) {
